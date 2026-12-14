@@ -19,6 +19,8 @@ var (
 	ErrForbidden = errors.New("operación no autorizada")
 )
 
+const MaxTextBytes = 16 * 1024
+
 type Status struct {
 	State  string `json:"state"` // offline, connecting, pairing, online, disconnected, logged_out, error
 	Linked bool   `json:"linked"`
@@ -30,16 +32,16 @@ type Status struct {
 }
 
 type Chat struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Group     bool   `json:"group"`
-	Unread    int    `json:"unread"`
-	Timestamp int64  `json:"timestamp"`
-	Preview   string `json:"preview,omitempty"`
-	// Higher priority names win. 0 fallback, 1 push name, 2 group title, 3 saved contact.
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Group        bool    `json:"group"`
+	Unread       int     `json:"unread"`
+	Timestamp    int64   `json:"timestamp"`
+	Preview      string  `json:"preview,omitempty"`
 	Expiration   *uint32 `json:"expiration,omitempty"`
 	TimerVersion int64   `json:"-"`
-	NamePriority int     `json:"-"`
+	// Higher priority names win. 0 fallback, 1 push name, 2 group title, 3 saved contact.
+	NamePriority int `json:"-"`
 }
 
 type Message struct {
@@ -113,6 +115,13 @@ type API interface {
 	MarkRead(context.Context, string) error    // local only
 	Subscribe(context.Context) <-chan struct{} // coalesced change notifications
 }
+
+// Access provides exact chat lookup to command line and scoped MCP clients.
+type Access interface {
+	API
+	Chat(context.Context, string) (Chat, error)
+}
+
 type Sink interface {
 	Apply(context.Context, Batch) error
 	SetStatus(Status)
