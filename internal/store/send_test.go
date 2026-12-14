@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/XelaJr/WhatsCLI/internal/testutil"
 )
 
 func outbound(id, text string) model.Message {
@@ -18,7 +19,7 @@ func outbound(id, text string) model.Message {
 
 func TestReservationSurvivesRestartAndLostAck(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "outbox.db")
+	path := filepath.Join(testutil.PrivateDir(t), "outbox.db")
 	key := testKey()
 	s := openTest(t, path, key)
 	msg := outbound("x", "hola")

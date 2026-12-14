@@ -5,6 +5,7 @@ go 1.26.12
 toolchain go1.27.5
 
 require (
+	github.com/Microsoft/go-winio v0.6.4
 	github.com/gdamore/tcell/v2 v2.13.10
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/omnilium/go-sqlcipher v0.3.0

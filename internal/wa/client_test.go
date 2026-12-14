@@ -16,6 +16,7 @@ import (
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
 	"github.com/XelaJr/WhatsCLI/internal/store"
+	"github.com/XelaJr/WhatsCLI/internal/testutil"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waAdv"
 	wastore "go.mau.fi/whatsmeow/store"
@@ -82,7 +83,7 @@ func intercept(c *Client) (preLogin, linked *noNetwork) {
 func openFixture(t *testing.T, path string) *store.Store {
 	t.Helper()
 	if path == "" {
-		path = filepath.Join(t.TempDir(), "synthetic.db")
+		path = filepath.Join(testutil.PrivateDir(t), "synthetic.db")
 	}
 	// A fixed non-secret key only for this synthetic SQLCipher fixture.
 	db, err := store.Open(t.Context(), path, [32]byte{0xa5})
@@ -110,7 +111,7 @@ func saveDevice(t *testing.T, d *wastore.Device, account types.JID) {
 }
 
 func TestSessionReopensEncryptedWithoutQR(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "synthetic.db")
+	path := filepath.Join(testutil.PrivateDir(t), "synthetic.db")
 	db := openFixture(t, path).DB()
 	c, err := New(t.Context(), db, &capture{})
 	if err != nil {

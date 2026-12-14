@@ -12,6 +12,7 @@ import (
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
 	"github.com/XelaJr/WhatsCLI/internal/service"
+	"github.com/XelaJr/WhatsCLI/internal/testutil"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -77,7 +78,7 @@ func historyBlock() *waHistorySync.HistorySync {
 }
 
 func TestInterruptedHistoryResumesOnSameDevice(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "synthetic.db")
+	path := filepath.Join(testutil.PrivateDir(t), "synthetic.db")
 	first := openFixture(t, path)
 	c, err := New(t.Context(), first.DB(), &capture{})
 	if err != nil {

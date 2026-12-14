@@ -10,16 +10,14 @@ import (
 	"errors"
 	"io"
 	"net"
-	"os"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
 )
 
 var (
-	ErrSocket   = errors.New("no se pudo abrir el socket privado de WhatsCLI")
+	ErrSocket   = errors.New("no se pudo abrir el canal privado de WhatsCLI")
 	ErrClosed   = errors.New("la sesión compartida ha terminado, vuelve a abrir el cliente")
 	ErrLongPath = errors.New("ruta demasiado larga para el socket local, elige un directorio de sesión más corto")
 )
@@ -56,55 +54,16 @@ type Server struct {
 	api        model.Access
 	write      bool
 	generation string
-	listener   *net.UnixListener
+	listener   net.Listener
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 }
 
-func sameUser(conn *net.UnixConn) bool {
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		return false
-	}
-	var ok bool
-	err = raw.Control(func(fd uintptr) {
-		uid, e := peerUID(int(fd))
-		ok = e == nil && int(uid) == os.Geteuid()
-	})
-	return err == nil && ok
-}
-
-func validSocket(path string) error {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0077 != 0 || int(fi.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
-		return ErrSocket
-	}
-	return nil
-}
-
-// Listen requires that the caller owns the profile lock. A stale socket can
-// then safely be removed. Never replace arbitrary files or symlinks.
+// Listen requires the caller to hold the profile lock.
 func Listen(ctx context.Context, path string, api model.Access, write bool) (*Server, error) {
-	if len(path) >= 104 {
-		return nil, ErrLongPath
-	}
-	if err := validSocket(path); err == nil {
-		if err = os.Remove(path); err != nil {
-			return nil, ErrSocket
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, ErrSocket
-	}
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	ln, err := listen(path)
 	if err != nil {
-		return nil, ErrSocket
-	}
-	if os.Chmod(path, 0600) != nil {
-		ln.Close()
-		return nil, ErrSocket
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var id [16]byte
@@ -113,11 +72,11 @@ func Listen(ctx context.Context, path string, api model.Access, write bool) (*Se
 	s.wg.Go(func() {
 		slots := make(chan struct{}, 32)
 		for {
-			conn, err := ln.AcceptUnix()
+			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			if !sameUser(conn) {
+			if !sameUser(conn, true) {
 				conn.Close()
 				continue
 			}
@@ -142,7 +101,7 @@ func (s *Server) Close() {
 	s.wg.Wait()
 }
 
-func (s *Server) handle(parent context.Context, conn *net.UnixConn) {
+func (s *Server) handle(parent context.Context, conn net.Conn) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stop := context.AfterFunc(parent, func() { conn.Close() })

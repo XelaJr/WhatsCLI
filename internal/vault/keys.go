@@ -238,7 +238,7 @@ func (p *Profile) Erase() error {
 			return ErrKeyring
 		}
 	}
-	if os.Remove(filepath.Join(p.Dir, metaName)) != nil || p.lock.Sync() != nil {
+	if p.removeMeta(filepath.Join(p.Dir, metaName)) != nil {
 		return ErrPath
 	}
 	return nil

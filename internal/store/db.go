@@ -13,11 +13,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/XelaJr/WhatsCLI/internal/privatefs"
 	sqlite3 "github.com/omnilium/go-sqlcipher"
 )
 
@@ -71,6 +72,17 @@ func (s *Store) Close() error { return s.db.Close() }
 // Pre-create the file privately regardless of the user's umask. SQLite derives
 // the mode of its WAL and shared memory files from that of the main database.
 func prepareFiles(path string) error {
+	// Windows sidecars inherit the parent DACL, regardless of Unix mode bits.
+	if runtime.GOOS == "windows" {
+		dir := filepath.Dir(path)
+		if !privatefs.Local(path) {
+			return errPrivate
+		}
+		fi, err := os.Lstat(dir)
+		if err != nil || !privatefs.Directory(dir, fi) {
+			return errPrivate
+		}
+	}
 	missing := false
 	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 		info, err := os.Lstat(path + suffix)
@@ -80,11 +92,7 @@ func prepareFiles(path string) error {
 			}
 			continue
 		}
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-			return errPrivate
-		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
+		if err != nil || !privatefs.File(path+suffix, info) {
 			return errPrivate
 		}
 		if missing {
@@ -168,7 +176,13 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		"_stmt_cache_size": {"64"},
 		"_cache_size":      {"-4096"},
 	}
-	dsn := url.URL{Scheme: "file", Path: c.path, RawQuery: params.Encode()}
+	path := filepath.ToSlash(c.path)
+	if runtime.GOOS == "windows" {
+		// SQLite expects file:///C:/... . Keep URI punctuation in filenames
+		// escaped, just as on Unix.
+		path = "/" + path
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: params.Encode()}
 	conn, err := c.Driver().Open(dsn.String())
 	if err != nil {
 		return nil, errOpen

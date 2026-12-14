@@ -1,3 +1,5 @@
+//go:build unix
+
 package cli
 
 import (
@@ -56,4 +58,28 @@ func readBounded(ctx context.Context, in io.Reader, limit int) ([]byte, error) {
 		used += n
 	}
 	return data[:used], nil
+}
+
+const consoleInput = "/dev/tty"
+
+func secretReader(ctx context.Context, f *os.File) (func() (byte, error), func()) {
+	fd := int(f.Fd())
+	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	return func() (byte, error) {
+		for ctx.Err() == nil {
+			n, err := unix.Poll(poll, 150)
+			if err == unix.EINTR || (err == nil && n == 0) {
+				continue
+			}
+			if err != nil {
+				return 0, err
+			}
+			var b [1]byte
+			if n, err := unix.Read(fd, b[:]); err != nil || n != 1 {
+				return 0, io.EOF
+			}
+			return b[0], nil
+		}
+		return 0, ctx.Err()
+	}, func() {}
 }

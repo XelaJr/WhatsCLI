@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/XelaJr/WhatsCLI/internal/testutil"
 	"github.com/zalando/go-keyring"
 )
 
@@ -84,6 +85,9 @@ func TestKeyringLifecycle(t *testing.T) {
 	if err = other.Erase(); err != nil {
 		t.Fatal(err)
 	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
 	files, err := os.ReadDir(p.Dir)
 	if err != nil || len(files) != 1 || files[0].Name() != "keep" {
 		t.Fatal("unexpected files", err)
@@ -146,20 +150,33 @@ func TestUnsafeFiles(t *testing.T) {
 	if _, err := p.Unlock(t.Context(), Keys{}, true); !errors.Is(err, ErrDamaged) {
 		t.Fatal("lost metadata", err)
 	}
-	if err := os.Symlink(p.Database(), filepath.Join(p.Dir, metaName)); err != nil {
+	if err := os.Link(p.Database(), filepath.Join(p.Dir, metaName)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.Unlock(t.Context(), Keys{}, true); !errors.Is(err, ErrPermissions) {
 		t.Fatal("linked metadata", err)
 	}
-	if err := os.Chmod(p.Dir, 0750); err != nil {
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := testutil.GrantRead(p.Dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(p.Dir, true); !errors.Is(err, ErrPermissions) {
 		t.Fatal("unsafe profile directory", err)
 	}
-	if err := os.Chmod(p.Dir, 0700); err != nil {
+}
+
+func TestRefusesSymbolicLinks(t *testing.T) {
+	p := profile(t)
+	if err := os.Symlink(p.Database(), filepath.Join(p.Dir, metaName)); err != nil {
+		if testutil.SymlinkPrivilegeMissing(err) {
+			t.Skip("symbolic links require Windows developer mode or privilege")
+		}
 		t.Fatal(err)
+	}
+	if _, err := p.Unlock(t.Context(), Keys{}, true); !errors.Is(err, ErrPermissions) {
+		t.Fatal("linked metadata", err)
 	}
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(p.Dir, link); err != nil {

@@ -11,7 +11,7 @@ import (
 )
 
 // Each client pins a generation. A running agent cannot accidentally keep
-// reading from a new account if another process replaces the socket.
+// reading from a new account if another process replaces the server.
 type Client struct {
 	path       string
 	generation string
@@ -34,21 +34,21 @@ func Connect(ctx context.Context, path string) (*Client, error) {
 	return c, nil
 }
 
-func (c *Client) dial(ctx context.Context) (*net.UnixConn, error) {
-	if validSocket(c.path) != nil {
-		return nil, ErrSocket
-	}
-	dialer := net.Dialer{Timeout: 2 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", c.path)
+func (c *Client) dial(ctx context.Context) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	conn, err := dial(ctx, c.path)
 	if err != nil {
+		if err == ErrSocket {
+			return nil, err
+		}
 		return nil, ErrClosed
 	}
-	unixConn := conn.(*net.UnixConn)
-	if !sameUser(unixConn) {
+	if !sameUser(conn, false) {
 		conn.Close()
 		return nil, ErrSocket
 	}
-	return unixConn, nil
+	return conn, nil
 }
 
 func (c *Client) call(ctx context.Context, r request) (response, error) {

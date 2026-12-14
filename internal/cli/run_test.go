@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/XelaJr/WhatsCLI/internal/demo"
 	"github.com/XelaJr/WhatsCLI/internal/mcpserver"
 	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/XelaJr/WhatsCLI/internal/testutil"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
 	"github.com/zalando/go-keyring"
 )
@@ -249,7 +249,7 @@ func TestPasswordDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Close()
-	fd, err := unix.Dup(int(r.Fd()))
+	fd, err := testutil.Dup(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestPasswordFilePermissions(t *testing.T) {
 	if err := os.WriteFile(path, []byte("absolutely synthetic"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, 0644); err != nil {
+	if err := testutil.GrantRead(path); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.Open(path)
@@ -290,7 +290,7 @@ func TestPasswordFilePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	fd, err := unix.Dup(int(f.Fd()))
+	fd, err := testutil.Dup(f)
 	if err != nil {
 		t.Fatal(err)
 	}

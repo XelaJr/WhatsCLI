@@ -9,10 +9,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/XelaJr/WhatsCLI/internal/privatefs"
+	"github.com/XelaJr/WhatsCLI/internal/testutil"
 )
 
 func testKey() (key [32]byte) {
@@ -36,12 +39,16 @@ func openTest(t testing.TB, path string, key [32]byte) *Store {
 
 func testStore(t testing.TB) *Store {
 	t.Helper()
-	return openTest(t, filepath.Join(t.TempDir(), "inbox.db"), testKey())
+	return openTest(t, filepath.Join(testutil.PrivateDir(t), "inbox.db"), testKey())
 }
 
 func TestCipherRoundTrip(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "A%20B # ?_key=bad &.db")
+	name := "A%20B # ?_key=bad &.db"
+	if runtime.GOOS == "windows" {
+		name = "Sesión 你好 %20 # %3F_key=bad &.db"
+	}
+	path := filepath.Join(testutil.PrivateDir(t), name)
 	key := testKey()
 	s := openTest(t, path, key)
 	const secret = "solo-llaves-privadas-y-mensajes-de-prueba"
@@ -60,7 +67,7 @@ func TestCipherRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			info, err := os.Stat(file)
-			if err != nil || info.Mode().Perm() != 0600 {
+			if err != nil || !privatefs.File(file, info) || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
 				t.Fatalf("unsafe file mode for %q", suffix)
 			}
 			for _, disallowed := range []string{secret, "SQLite format 3", "wc_messages", hex.EncodeToString(key[:])} {
@@ -115,7 +122,7 @@ func TestEachConnectionIsEncrypted(t *testing.T) {
 
 func TestRefusesUnsafeFiles(t *testing.T) {
 	ctx := t.Context()
-	dir := t.TempDir()
+	dir := testutil.PrivateDir(t)
 	path := filepath.Join(dir, "cache")
 	if _, err := Open(ctx, path, [32]byte{}); !errors.Is(err, model.ErrInvalid) {
 		t.Fatal("zero key accepted")
@@ -127,21 +134,18 @@ func TestRefusesUnsafeFiles(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, 0644); err != nil {
+	if err := testutil.GrantRead(path); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(ctx, path, key); !errors.Is(err, errPrivate) {
 		t.Fatal("accepted other-readable file")
 	}
-	if err := os.Chmod(path, 0600); err != nil {
+	// Recreate the fixture so we test links independently of a bad ACL.
+	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(dir, "linked")
-	if err := os.Symlink(path, link); err != nil {
+	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := Open(ctx, link, key); !errors.Is(err, errPrivate) {
-		t.Fatal("accepted symbolic link")
 	}
 	if err := os.Link(path, path+"-wal"); err != nil {
 		t.Fatal(err)
@@ -152,17 +156,29 @@ func TestRefusesUnsafeFiles(t *testing.T) {
 	if err := os.Remove(path + "-wal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(link, path+"-shm"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(ctx, path, key); !errors.Is(err, errPrivate) {
-		t.Fatal("accepted linked shared memory file")
-	}
+	t.Run("symlink", func(t *testing.T) {
+		link := filepath.Join(dir, "linked")
+		if err := os.Symlink(path, link); err != nil {
+			if testutil.SymlinkPrivilegeMissing(err) {
+				t.Skip("symbolic links require Windows developer mode or privilege")
+			}
+			t.Fatal(err)
+		}
+		if _, err := Open(ctx, link, key); !errors.Is(err, errPrivate) {
+			t.Fatal("accepted symbolic link")
+		}
+		if err := os.Symlink(link, path+"-shm"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(ctx, path, key); !errors.Is(err, errPrivate) {
+			t.Fatal("accepted linked shared memory file")
+		}
+	})
 }
 
 func TestRefusesPlaintextDatabase(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "plaintext.db")
+	path := filepath.Join(testutil.PrivateDir(t), "plaintext.db")
 	db, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatal(err)
@@ -189,14 +205,14 @@ func TestRefusesPlaintextDatabase(t *testing.T) {
 func TestCancelledOpen(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Open(ctx, filepath.Join(t.TempDir(), "cancelled.db"), testKey()); !errors.Is(err, context.Canceled) {
+	if _, err := Open(ctx, filepath.Join(testutil.PrivateDir(t), "cancelled.db"), testKey()); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled open succeeded")
 	}
 }
 
 func TestPreserveOrphanedFiles(t *testing.T) {
 	for _, suffix := range []string{"-shm", "-wal", "-journal"} {
-		path := filepath.Join(t.TempDir(), "cache.db")
+		path := filepath.Join(testutil.PrivateDir(t), "cache.db")
 		if err := os.WriteFile(path+suffix, []byte("orphaned"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +229,7 @@ func TestPreserveOrphanedFiles(t *testing.T) {
 }
 
 func TestRefusesNewerProfile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "future.db")
+	path := filepath.Join(testutil.PrivateDir(t), "future.db")
 	key := testKey()
 	s := openTest(t, path, key)
 	if _, err := s.DB().ExecContext(t.Context(), "PRAGMA user_version=999"); err != nil {

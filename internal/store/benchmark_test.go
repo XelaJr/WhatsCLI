@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/XelaJr/WhatsCLI/internal/testutil"
 )
 
 func fixture(start, size int) model.Batch {
@@ -78,7 +79,7 @@ func BenchmarkInbox(b *testing.B) {
 // timing the OS keyring, transport startup or creating a new device.
 func BenchmarkReopen(b *testing.B) {
 	ctx := b.Context()
-	path := filepath.Join(b.TempDir(), "existing.db")
+	path := filepath.Join(testutil.PrivateDir(b), "existing.db")
 	key := testKey()
 	s := openTest(b, path, key)
 	for i := 0; i < 5000; i += 500 {

@@ -15,6 +15,7 @@ import (
 	"github.com/XelaJr/WhatsCLI/internal/demo"
 	"github.com/XelaJr/WhatsCLI/internal/local"
 	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/XelaJr/WhatsCLI/internal/privatefs"
 	"github.com/XelaJr/WhatsCLI/internal/service"
 	"github.com/XelaJr/WhatsCLI/internal/store"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
@@ -117,7 +118,7 @@ func (s *Session) open(ctx context.Context, o Options) error {
 	var key [32]byte
 	var path string
 	if o.Demo {
-		s.tmp, err = os.MkdirTemp("", "whatscli-demo-")
+		s.tmp, err = privatefs.TempDir()
 		if err != nil {
 			return vault.ErrPath
 		}

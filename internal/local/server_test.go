@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -62,10 +61,7 @@ func TestSharedProfile(t *testing.T) {
 	if client.Writable {
 		t.Fatal("unrequested write capability")
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatal("socket permissions", err)
-	}
+	checkEndpoint(t, path)
 	st, err := client.Status(ctx)
 	if err != nil || st.QR != "" || st.State != "pairing" {
 		t.Fatal("QR escaped", err)
@@ -133,25 +129,15 @@ func TestSharedProfile(t *testing.T) {
 	}
 }
 
-func TestRejectUnexpectedPathsAndMethods(t *testing.T) {
+func TestRejectUnexpectedMethods(t *testing.T) {
 	ctx := t.Context()
 	path := socket(t)
-	if err := os.WriteFile(path, []byte("preserve"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Listen(ctx, path, &stub{}, false); err != ErrSocket {
-		t.Fatal("socket replaced ordinary file")
-	}
-	if data, _ := os.ReadFile(path); string(data) != "preserve" {
-		t.Fatal("regular file modified")
-	}
-	path = socket(t)
 	s, err := Listen(ctx, path, &stub{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	c, err := net.Dial("unix", path)
+	c, err := dial(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}

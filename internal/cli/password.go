@@ -5,11 +5,10 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"syscall"
 	"unicode/utf8"
 
+	"github.com/XelaJr/WhatsCLI/internal/privatefs"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
-	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -19,7 +18,7 @@ func (o options) keys(ctx context.Context, interactive bool) vault.Keys {
 		opts.Prompt = func(bool) ([]byte, error) { return passwordFD(ctx, o.passwordFD) }
 	} else if interactive && !o.json && o.cmd != "mcp" {
 		opts.Prompt = func(create bool) ([]byte, error) {
-			f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+			f, err := os.OpenFile(consoleInput, os.O_RDWR, 0)
 			if err != nil {
 				return nil, vault.ErrPassword
 			}
@@ -27,9 +26,9 @@ func (o options) keys(ctx context.Context, interactive bool) vault.Keys {
 			label := "Frase de paso"
 			if create {
 				if !opts.UsePassword {
-					fmt.Fprintln(f, "El llavero no está disponible. Puedes proteger la sesión con una frase de paso.")
+					fmt.Fprintln(os.Stderr, "El llavero no está disponible. Puedes proteger la sesión con una frase de paso.")
 				}
-				fmt.Fprintln(f, "Usa al menos 12 caracteres. Tendrás que escribirlos al abrir la sesión.")
+				fmt.Fprintln(os.Stderr, "Usa al menos 12 caracteres. Tendrás que escribirlos al abrir la sesión.")
 				label = "Nueva frase de paso"
 			}
 			pass, err := readHidden(ctx, f, label)
@@ -53,7 +52,7 @@ func (o options) keys(ctx context.Context, interactive bool) vault.Keys {
 }
 
 func passwordFD(ctx context.Context, fd int) ([]byte, error) {
-	if fd < 3 {
+	if fd < 3 || uintptr(fd) == os.Stdin.Fd() || uintptr(fd) == os.Stdout.Fd() || uintptr(fd) == os.Stderr.Fd() {
 		return nil, vault.ErrPassword
 	}
 	f := os.NewFile(uintptr(fd), "whatscli-passphrase")
@@ -66,8 +65,7 @@ func passwordFD(ctx context.Context, fd int) ([]byte, error) {
 		return nil, vault.ErrPassword
 	}
 	if fi.Mode().IsRegular() {
-		st := fi.Sys().(*syscall.Stat_t)
-		if int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0077 != 0 {
+		if !privatefs.OpenFile(f, fi) {
 			return nil, vault.ErrPermissions
 		}
 	} else if fi.Mode()&os.ModeNamedPipe == 0 {
@@ -87,8 +85,8 @@ func passwordFD(ctx context.Context, fd int) ([]byte, error) {
 	return bytes.TrimSuffix(bytes.TrimSuffix(data, []byte("\n")), []byte("\r")), nil
 }
 
-// A short poll lets SIGTERM and terminal hangups restore the tty even when
-// the user is still editing the hidden prompt. No input is echoed.
+// Keep editing and length rules identical on both consoles. The Windows
+// console supplies UTF-16, which os.File decodes to UTF-8 before editing.
 func readHidden(ctx context.Context, f *os.File, label string) ([]byte, error) {
 	fd := int(f.Fd())
 	old, err := term.MakeRaw(fd)
@@ -96,26 +94,17 @@ func readHidden(ctx context.Context, f *os.File, label string) ([]byte, error) {
 		return nil, vault.ErrPassword
 	}
 	defer term.Restore(fd, old)
-	fmt.Fprint(f, label, " › ")
-	defer fmt.Fprint(f, "\r\n")
-	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	fmt.Fprint(os.Stderr, label, " › ")
+	defer fmt.Fprint(os.Stderr, "\r\n")
+	next, stop := secretReader(ctx, f)
+	defer stop()
 	buf := make([]byte, 0, vault.MaxPasswordBytes)
 	for ctx.Err() == nil {
-		n, err := unix.Poll(poll, 150)
-		if err == unix.EINTR {
-			continue
-		}
+		b, err := next()
 		if err != nil {
 			break
 		}
-		if n == 0 {
-			continue
-		}
-		var b [1]byte
-		if n, err := unix.Read(fd, b[:]); err != nil || n != 1 {
-			break
-		}
-		switch b[0] {
+		switch b {
 		case 3, 4, 27:
 			clear(buf)
 			return nil, context.Canceled
@@ -135,11 +124,14 @@ func readHidden(ctx context.Context, f *os.File, label string) ([]byte, error) {
 				clear(buf)
 				return nil, vault.ErrWeakPassword
 			}
-			if b[0] >= 32 {
-				buf = append(buf, b[0])
+			if b >= 32 {
+				buf = append(buf, b)
 			}
 		}
 	}
 	clear(buf)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	return nil, context.Canceled
 }
