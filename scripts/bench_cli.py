@@ -3,13 +3,13 @@
 import io
 import json
 import math
-import signal
+import os
 import statistics
 import subprocess
 import tempfile
 import time
 
-from smoke import BINARY, ID, process, read_line
+from smoke import BINARY, ID, TEMP_ROOT, WINDOWS, process, read_line, stop_server
 
 
 def report(label, elapsed):
@@ -68,15 +68,16 @@ def measure_mcp(base):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="wc-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="wc-", dir=TEMP_ROOT) as directory:
+        if WINDOWS:
+            os.environ["TMP"] = os.environ["TEMP"] = directory
         base = [BINARY, "--demo", "--data-dir", directory]
         measure_cli(base, "Standalone CLI, 32 messages")
         with process(base, "serve") as host:
             assert b"Demo" in read_line(host.stderr)
             assert b"Ctrl+C" in read_line(host.stderr)
             measure_cli(base, "Shared CLI, 32 messages")
-            host.send_signal(signal.SIGINT)
-            assert host.wait(timeout=5) == 0
+            stop_server(host)
         measure_mcp(base)
 
 

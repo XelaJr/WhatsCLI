@@ -11,16 +11,31 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 
 
-BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else "bin/whatscli").resolve()
+WINDOWS = os.name == "nt"
+TEMP_ROOT = None if WINDOWS else "/tmp"
+DEFAULT_BINARY = "bin/whatscli.exe" if WINDOWS else "bin/whatscli"
+BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else DEFAULT_BINARY).resolve()
 ID = "12025550101@s.whatsapp.net"
 
 
 def read_line(stream):
-    if not select.select([stream], [], [], 10)[0]:
-        raise TimeoutError("No response from WhatsCLI")
-    line = stream.readline()
+    if WINDOWS:
+        # Windows select() can only wait on sockets. A timed-out process is
+        # stopped by process(), which also releases its pipe reader.
+        result = []
+        reader = threading.Thread(target=lambda: result.append(stream.readline()), daemon=True)
+        reader.start()
+        reader.join(10)
+        if reader.is_alive():
+            raise TimeoutError("No response from WhatsCLI")
+        line = result[0]
+    else:
+        if not select.select([stream], [], [], 10)[0]:
+            raise TimeoutError("No response from WhatsCLI")
+        line = stream.readline()
     if not line:
         raise RuntimeError("WhatsCLI exited early")
     return line
@@ -32,6 +47,7 @@ def process(base, *args):
         [*base, *args],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         bufsize=0,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0,
     ) as proc:
         try:
             yield proc
@@ -45,10 +61,25 @@ def process(base, *args):
                     raise
 
 
+def stop_server(host):
+    if WINDOWS:
+        import ctypes
+        if not ctypes.windll.kernel32.GetConsoleCP():
+            # A headless runner cannot send a console control event.
+            # Exercise abrupt exit here. The ConPTY test covers Ctrl+C.
+            host.terminate()
+            host.wait(timeout=5)
+            return
+        host.send_signal(signal.CTRL_BREAK_EVENT)
+    else:
+        host.send_signal(signal.SIGINT)
+    assert host.wait(timeout=5) == 0
+
+
 def cli(base, *args, text="", expected=0):
     p = subprocess.run(
         [*base, *args, "--json"], input=text, capture_output=True,
-        text=True, timeout=10,
+        encoding="utf-8", timeout=10,
     )
     assert p.returncode == expected and not p.stderr, (args, p.returncode, p.stderr)
     record = json.loads(p.stdout)
@@ -115,7 +146,7 @@ def mcp(base, writable):
 def blocked_keyring():
     if not sys.platform.startswith("linux"):
         return
-    with tempfile.TemporaryDirectory(prefix="wc-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="wc-", dir=TEMP_ROOT) as directory:
         # A private, silent D-Bus endpoint simulates an unanswered desktop
         # dialog. Never talk to the user's real keyring during the test.
         path = Path(directory)
@@ -139,8 +170,10 @@ def blocked_keyring():
 
 def main():
     blocked_keyring()
-    with tempfile.TemporaryDirectory(prefix="wc-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="wc-", dir=TEMP_ROOT) as directory:
         os.environ["WHATSCLI_HOME"] = directory
+        if WINDOWS:
+            os.environ["TMP"] = os.environ["TEMP"] = directory
         base = [BINARY, "--demo", "--data-dir", directory]
         assert cli(base, "status")["demo"]
         for write in (False, True):
@@ -154,11 +187,11 @@ def main():
                                  "--key", "x", text="demo", expected=5)
                     assert denied["code"] == "forbidden"
                 mcp(base, write)
-                host.send_signal(signal.SIGINT)
-                assert host.wait(timeout=5) == 0
-            assert not (Path(directory) / "demo" / "local.sock").exists()
+                stop_server(host)
+            for marker in ("local.sock", ".whatscli.lock"):
+                assert not (Path(directory) / "demo" / marker).exists()
         assert not (Path(directory) / "session.db").exists()
-    print("OK · CLI, JSON, Unix socket, MCP stdio, permissions and deduplication")
+    print("OK - CLI, JSON, local IPC, MCP stdio, permissions and deduplication")
 
 
 if __name__ == "__main__":
