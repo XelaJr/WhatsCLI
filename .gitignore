@@ -1,0 +1,16 @@
+/.tools/
+/bin/
+/dist/
+/coverage*
+/whatscli
+*.db
+*.db-*
+*.sqlite*
+*.key
+*.sock
+*.log
+*.test
+*.prof
+.env
+.env.*
+.DS_Store

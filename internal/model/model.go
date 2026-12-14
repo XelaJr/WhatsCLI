@@ -1,0 +1,119 @@
+// Package model defines the local API and the data exchanged between the
+// terminal, the WhatsApp connection and the encrypted message index.
+// Times are Unix seconds. IDs are opaque WhatsApp identifiers (JIDs for chats).
+package model
+
+import (
+	"context"
+	"errors"
+)
+
+var (
+	ErrInvalid   = errors.New("datos no válidos")
+	ErrNotFound  = errors.New("no se ha encontrado el chat o mensaje")
+	ErrConflict  = errors.New("la clave de envío ya se usó para otro mensaje")
+	ErrOffline   = errors.New("sin conexión con WhatsApp")
+	ErrUnlinked  = errors.New("dispositivo sin vincular")
+	ErrLocked    = errors.New("chat bloqueado")
+	ErrUnknown   = errors.New("envío sin confirmar, comprueba el chat antes de volver a enviar")
+	ErrForbidden = errors.New("operación no autorizada")
+)
+
+type Status struct {
+	State  string `json:"state"` // offline, connecting, pairing, online, disconnected, logged_out, error
+	Linked bool   `json:"linked"`
+	Online bool   `json:"online"`
+	Synced bool   `json:"synced"`
+	Demo   bool   `json:"demo"`
+	Detail string `json:"detail,omitempty"` // short, safe Spanish description
+	QR     string `json:"-"`                // ephemeral, interactive surface only
+}
+
+type Chat struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Group     bool   `json:"group"`
+	Unread    int    `json:"unread"`
+	Timestamp int64  `json:"timestamp"`
+	Preview   string `json:"preview,omitempty"`
+	// Higher priority names win. 0 fallback, 1 push name, 2 group title, 3 saved contact.
+	Expiration   *uint32 `json:"expiration,omitempty"`
+	TimerVersion int64   `json:"-"`
+	NamePriority int     `json:"-"`
+}
+
+type Message struct {
+	ID        string `json:"id"`
+	ChatID    string `json:"chat_id"`
+	SenderID  string `json:"sender_id,omitempty"`
+	Sender    string `json:"sender,omitempty"`
+	FromMe    bool   `json:"from_me"`
+	Timestamp int64  `json:"timestamp"`
+	Kind      string `json:"kind"` // text, image, audio, video, document, sticker, deleted, ...
+	Text      string `json:"text"`
+	Status    string `json:"status,omitempty"` // pending, unknown, sent, delivered, read, failed
+	ReplyTo   string `json:"reply_to,omitempty"`
+	Edited    bool   `json:"edited,omitempty"`
+	ExpiresAt int64  `json:"expires_at,omitempty"`
+}
+
+type Receipt struct {
+	ChatID string
+	IDs    []string
+	Status string
+}
+
+type Batch struct {
+	MarkRead    map[string]int64
+	ClearBefore map[string]int64
+	Locked      map[string]bool
+	Contacts    []Chat
+	History     bool // history batches never increment unread counters per message
+	Chats       []Chat
+	Messages    []Message
+	Receipts    []Receipt
+	Aliases     map[string]string // old JID -> canonical JID
+}
+
+type ChatQuery struct {
+	Query  string `json:"query,omitempty"`
+	Filter string `json:"filter,omitempty"` // empty for all, direct, group, unread
+	Limit  int    `json:"limit,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+}
+type Chats struct {
+	Items []Chat `json:"items"` // newest first
+	Next  string `json:"next,omitempty"`
+}
+type MessageQuery struct {
+	ChatID string `json:"chat_id,omitempty"` // optional for non-empty searches
+	Query  string `json:"query,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+}
+type Messages struct {
+	Items []Message `json:"items"`          // chronological within each page
+	Next  string    `json:"next,omitempty"` // older messages
+}
+type SendRequest struct {
+	ChatID  string `json:"chat_id"`
+	Text    string `json:"text"`
+	ReplyTo string `json:"reply_to,omitempty"`
+	Key     string `json:"key,omitempty"` // optional idempotency key
+}
+
+type Reader interface {
+	Chats(context.Context, ChatQuery) (Chats, error)
+	Messages(context.Context, MessageQuery) (Messages, error)
+}
+type API interface {
+	Reader
+	Status(context.Context) (Status, error)
+	Send(context.Context, SendRequest) (Message, error)
+	MarkRead(context.Context, string) error    // local only
+	Subscribe(context.Context) <-chan struct{} // coalesced change notifications
+}
+type Sink interface {
+	Apply(context.Context, Batch) error
+	SetStatus(Status)
+}
