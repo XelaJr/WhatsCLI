@@ -86,7 +86,7 @@ try {
         Invoke-Checked go.exe @('mod', 'verify')
         Invoke-Checked go.exe @('mod', 'tidy', '-diff')
         Invoke-Checked go.exe @('vet', '-mod=readonly', './...')
-        Invoke-Checked go.exe @('test', '-mod=readonly', '-shuffle=on', '-count=1', './...')
+        Invoke-Checked go.exe @('test', '-mod=readonly', '-race', '-shuffle=on', '-count=1', './...')
     }
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $exe))
     Invoke-Checked go.exe @('build', '-mod=readonly', '-trimpath', '-ldflags=-s -w', '-o', $exe, './cmd/whatscli')

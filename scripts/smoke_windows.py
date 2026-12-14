@@ -18,7 +18,7 @@ from smoke import BINARY, ID, cli
 class StartupInfoEx(c.Structure):
     _fields_ = [
         ("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
-        ("position_size_chars_fill_flags", w.DWORD * 8),
+        ("position_size_chars_fill", w.DWORD * 7), ("flags", w.DWORD),
         ("show", w.WORD), ("reserved_size", w.WORD), ("reserved_ptr", w.LPVOID),
         ("stdin", w.HANDLE), ("stdout", w.HANDLE), ("stderr", w.HANDLE),
         ("attributes", w.LPVOID),
@@ -75,6 +75,13 @@ class Terminal:
         raw = data.encode("utf-8")
         assert os.write(self.writer, raw) == len(raw)
 
+    def paste(self, text):
+        # Windows Terminal turns each clipboard line break into a single
+        # carriage return before writing bracketed paste to ConPTY. Raw CRLF
+        # on this pipe would instead simulate pressing Enter twice.
+        payload = text.replace("\r\n", "\r").replace("\n", "\r")
+        self.send("\x1b[200~" + payload + "\x1b[201~")
+
     def expect(self, marker, forbidden=None):
         until = time.monotonic() + 10
         while True:
@@ -125,7 +132,11 @@ def console(args):
             checked(kernel.InitializeProcThreadAttributeList(attributes, 1, 0, c.byref(size)))
             cleanup.callback(kernel.DeleteProcThreadAttributeList, attributes)
             checked(kernel.UpdateProcThreadAttribute(attributes, 0, 0x00020016, pty, c.sizeof(pty), None, None))
-            si = StartupInfoEx(cb=c.sizeof(StartupInfoEx), attributes=c.addressof(attributes))
+            # STARTF_USESTDHANDLES with null handles prevents an automation
+            # runner's redirected stdout from overriding the pseudoconsole.
+            # https://github.com/microsoft/terminal/issues/11276
+            si = StartupInfoEx(cb=c.sizeof(StartupInfoEx), flags=subprocess.STARTF_USESTDHANDLES,
+                               attributes=c.addressof(attributes))
             command = c.create_unicode_buffer(subprocess.list2cmdline([str(a) for a in args]))
             checked(kernel.CreateProcessW(str(BINARY), command, None, None, False, 0x80000,
                                           None, None, c.byref(si), c.byref(proc)))
@@ -150,7 +161,7 @@ def run(directory):
         term.expect("Clara")
         term.send("\r")
         term.expect("Enviar")
-        term.send("\x1b[200~TerminalAncla\r\nPegadoLinea\x1b[201~")
+        term.paste("TerminalAncla\r\nCafé ñ\r\n\r\nPegadoLinea")
         term.expect("PegadoLinea")
         assert not cli(base, "search", "TerminalAncla")["items"]
         term.send("\x10")
@@ -167,7 +178,7 @@ def run(directory):
             if time.monotonic() >= until:
                 raise TimeoutError("Demo send was not recorded")
         assert len(hits) == 1 and hits[0]["chat_id"] == ID
-        assert hits[0]["text"] == "TerminalAncla\nPegadoLinea", hits[0]["text"]
+        assert hits[0]["text"] == "TerminalAncla\nCafé ñ\n\nPegadoLinea", hits[0]["text"]
         term.send("\x03")
         term.wait(0)
     assert not (Path(directory) / "demo" / ".whatscli.lock").exists()

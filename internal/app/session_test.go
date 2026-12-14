@@ -11,8 +11,8 @@ import (
 
 	"github.com/XelaJr/WhatsCLI/internal/demo"
 	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/XelaJr/WhatsCLI/internal/privatefs"
 	"github.com/XelaJr/WhatsCLI/internal/service"
-	"github.com/XelaJr/WhatsCLI/internal/testutil"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
 	"github.com/zalando/go-keyring"
 	"go.mau.fi/whatsmeow/proto/waAdv"
@@ -21,8 +21,12 @@ import (
 )
 
 func TestDemoCommands(t *testing.T) {
-	// This directory is also opened as a real (empty) profile below.
-	dir := testutil.PrivateDir(t)
+	// Keep the socket path short on Unix and the empty profile private on Windows.
+	dir, err := privatefs.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
 	ctx := t.Context()
 	host, err := Open(ctx, Options{Dir: dir, Demo: true, ShareSend: true})
 	if err != nil {
