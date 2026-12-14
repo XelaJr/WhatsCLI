@@ -1,0 +1,330 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version label for dry-run artifacts (leave empty for dev-<sha>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            runner: ubuntu-24.04
+            ext: ''
+            archive: tar.gz
+          - goos: linux
+            goarch: arm64
+            runner: ubuntu-24.04-arm
+            ext: ''
+            archive: tar.gz
+          - goos: darwin
+            goarch: arm64
+            runner: macos-15
+            ext: ''
+            archive: tar.gz
+          - goos: darwin
+            goarch: amd64
+            runner: macos-15-intel
+            ext: ''
+            archive: tar.gz
+          - goos: windows
+            goarch: amd64
+            runner: windows-latest
+            ext: '.exe'
+            archive: zip
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve release metadata
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GOOS_TARGET: ${{ matrix.goos }}
+          GOARCH_TARGET: ${{ matrix.goarch }}
+          ARCHIVE_EXT: ${{ matrix.archive }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_VERSION="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_VERSION}" ]]; then
+            RAW_VERSION="${INPUT_VERSION}"
+          else
+            RAW_VERSION="0.0.0-dev.${GITHUB_SHA:0:7}"
+          fi
+          VERSION="${RAW_VERSION#v}"
+          ARCHIVE_NAME="whatscli_${VERSION}_${GOOS_TARGET}_${GOARCH_TARGET}.${ARCHIVE_EXT}"
+          {
+            echo "VERSION=${VERSION}"
+            echo "ARCHIVE_NAME=${ARCHIVE_NAME}"
+          } >> "${GITHUB_ENV}"
+          echo "Building version=${VERSION} archive=${ARCHIVE_NAME}"
+
+      - name: Install OpenSSL static library (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libssl-dev
+          LIBCRYPTO_A="$(gcc -print-file-name=libcrypto.a)"
+          test -f "${LIBCRYPTO_A}"
+          mkdir -p /tmp/openssl-static
+          ln -sf "${LIBCRYPTO_A}" /tmp/openssl-static/libcrypto.a
+          {
+            echo "CGO_ENABLED=1"
+            echo "CGO_LDFLAGS=-L/tmp/openssl-static"
+          } >> "${GITHUB_ENV}"
+
+      - name: Install OpenSSL static library (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          test -f "${OPENSSL_PREFIX}/lib/libcrypto.a"
+          mkdir -p /tmp/openssl-static
+          cp "${OPENSSL_PREFIX}/lib/libcrypto.a" /tmp/openssl-static/libcrypto.a
+          {
+            echo "CGO_ENABLED=1"
+            echo "CGO_CFLAGS=-I${OPENSSL_PREFIX}/include"
+            echo "CGO_LDFLAGS=-L/tmp/openssl-static -Wl,-search_paths_first"
+          } >> "${GITHUB_ENV}"
+
+      - name: Setup MSYS2 UCRT64 toolchain (Windows)
+        if: runner.os == 'Windows'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-openssl
+
+      - name: Configure Windows build environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ucrtBin = Join-Path '${{ steps.msys2.outputs.msys2-location }}' 'ucrt64\bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $ucrtBin 'gcc.exe'))) {
+            throw "gcc.exe not found in $ucrtBin"
+          }
+          $ucrtBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          @(
+            "UCRT_BIN=$ucrtBin"
+            'GOOS=windows'
+            'GOARCH=amd64'
+            'CC=gcc'
+            'CGO_ENABLED=1'
+            'CGO_LDFLAGS=-static -lcrypto -lws2_32 -lgdi32 -lcrypt32 -ladvapi32 -lbcrypt'
+          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Verify modules, vet and test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go mod verify
+          go vet -mod=readonly ./...
+          go test -mod=readonly -race -shuffle=on -count=1 ./...
+
+      - name: Verify modules, vet and test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go.exe mod verify
+          if ($LASTEXITCODE -ne 0) { throw "go mod verify failed with code $LASTEXITCODE" }
+          go.exe vet -mod=readonly ./...
+          if ($LASTEXITCODE -ne 0) { throw "go vet failed with code $LASTEXITCODE" }
+          go.exe test -mod=readonly -race -shuffle=on -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { throw "go test failed with code $LASTEXITCODE" }
+
+      - name: Build self-contained binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          go build -mod=readonly -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o bin/whatscli ./cmd/whatscli
+          chmod 0755 bin/whatscli
+
+      - name: Verify static OpenSSL linkage (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ldd bin/whatscli
+          if ldd bin/whatscli | grep -qiE 'crypto|ssl'; then
+            echo "ERROR: Linux binary dynamically links libcrypto/libssl" >&2
+            exit 1
+          fi
+
+      - name: Verify static OpenSSL linkage (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          otool -L bin/whatscli
+          if otool -L bin/whatscli | grep -qiE 'crypto|ssl|homebrew|/usr/local/'; then
+            echo "ERROR: macOS binary has external dynamic library dependencies" >&2
+            exit 1
+          fi
+
+      - name: Smoke test binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./bin/whatscli --version | grep -F "${VERSION}"
+          python3 -B scripts/smoke.py ./bin/whatscli
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            python3 -B scripts/smoke_tui.py ./bin/whatscli
+          fi
+
+      - name: Build, verify and smoke test binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          go.exe build -mod=readonly -trimpath "-ldflags=-s -w -X main.version=$($env:VERSION)" -o bin\whatscli.exe ./cmd/whatscli
+          if ($LASTEXITCODE -ne 0) { throw "go build failed with code $LASTEXITCODE" }
+
+          $imports = & objdump.exe -p bin\whatscli.exe | Select-String 'DLL Name:'
+          if ($LASTEXITCODE -ne 0 -or -not $imports) {
+            throw 'Could not inspect DLL imports with objdump.exe'
+          }
+          $imports | ForEach-Object { Write-Host $_.Line }
+          if ($imports -match 'libcrypto|libssl|libgcc|libwinpthread|msys-') {
+            throw 'Windows binary dynamically links unexpected MinGW/OpenSSL DLLs'
+          }
+
+          # Remove UCRT64 from PATH to verify zero external DLL dependencies at runtime.
+          $env:Path = ($env:Path -split ';' | Where-Object {
+            $_.Trim().TrimEnd('\') -ne $env:UCRT_BIN.TrimEnd('\')
+          }) -join ';'
+
+          $verOut = & .\bin\whatscli.exe --version
+          if ($LASTEXITCODE -ne 0 -or $verOut -notmatch [regex]::Escape($env:VERSION)) {
+            throw "Unexpected --version output: $verOut"
+          }
+          Write-Host $verOut
+
+          python.exe -B scripts/smoke.py bin\whatscli.exe
+          if ($LASTEXITCODE -ne 0) { throw "smoke.py failed with code $LASTEXITCODE" }
+
+          python.exe -B scripts/smoke_windows.py bin\whatscli.exe
+          if ($LASTEXITCODE -ne 0) { throw "smoke_windows.py failed with code $LASTEXITCODE" }
+
+      - name: Package release archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          cp bin/whatscli README.md SECURITY.md stage/
+          if [[ -f LICENSE ]]; then cp LICENSE stage/; fi
+          (cd stage && tar -czf "../dist/${ARCHIVE_NAME}" *)
+          ls -lh "dist/${ARCHIVE_NAME}"
+
+      - name: Package release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
+          Copy-Item -LiteralPath bin\whatscli.exe, README.md, SECURITY.md -Destination stage\
+          if (Test-Path -LiteralPath LICENSE) { Copy-Item -LiteralPath LICENSE -Destination stage\ }
+          Compress-Archive -Path stage\* -DestinationPath "dist\$($env:ARCHIVE_NAME)" -Force
+          Get-Item "dist\$($env:ARCHIVE_NAME)"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/${{ env.ARCHIVE_NAME }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C sha256sum whatscli_* > checksums.txt
+          cat checksums.txt
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-bundle
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            EXTRA_ARGS=()
+            if [[ "${TAG}" == *-* ]]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "${TAG}" dist/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "WhatsCLI ${TAG}" \
+              --generate-notes \
+              --verify-tag \
+              "${EXTRA_ARGS[@]}"
+          fi

@@ -1,10 +1,35 @@
 # WhatsCLI
 
-WhatsApp en la terminal de **Linux y Windows 11 x64**, con chats y grupos a la izquierda, historial a la derecha y una línea para escribir. Puedes usar el teclado o el ratón. Funciona como un dispositivo vinculado y guarda la sesión y el historial local en una base SQLCipher.
+WhatsApp en la terminal de **Linux, macOS y Windows 11 x64**, con chats y grupos a la izquierda, historial a la derecha y una línea para escribir. Puedes usar el teclado o el ratón. Funciona como un dispositivo vinculado y guarda la sesión y el historial local en una base SQLCipher.
 
 ![WhatsCLI en una terminal de 110 columnas, con una conversación ficticia y un borrador](docs/demo.png)
 
 **Cliente personal no oficial.** Usa [whatsmeow](https://github.com/tulir/whatsmeow) para la conexión multidispositivo. WhatsApp puede cambiar el protocolo o restringir una cuenta. Revisa sus [condiciones de uso en el EEE](https://www.whatsapp.com/legal/terms-of-service-eea) antes de vincular el móvil. Usa un equipo de confianza en el que tengas permiso para instalarlo.
+
+## Instalación rápida
+
+No necesitas Go, compiladores ni WSL. Los instaladores descargan el ejecutable autocontenido (con SQLCipher y OpenSSL integrados) desde GitHub Releases y verifican su suma SHA-256 con `checksums.txt`.
+
+### Linux y macOS (x86_64 y arm64)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/XelaJr/WhatsCLI/main/scripts/install.sh | sh
+```
+
+Instala el binario en `~/.local/bin/whatscli`. Si esa carpeta no está en tu `PATH`, el instalador te muestra el comando exacto para añadirla.
+
+### Windows 11 x64 (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/XelaJr/WhatsCLI/main/scripts/install.ps1 | iex
+```
+
+Instala el binario nativo en `%LOCALAPPDATA%\Programs\WhatsCLI\whatscli.exe` y añade la carpeta al `PATH` del usuario. Si tenías otra terminal abierta, vuelve a abrirla.
+
+- **Versión concreta:** define `WHATSCLI_VERSION=v0.1.0` (Linux/macOS: `curl -fsSL .../install.sh | WHATSCLI_VERSION=v0.1.0 sh`; Windows: `$env:WHATSCLI_VERSION='v0.1.0'; irm .../install.ps1 | iex`).
+- **Carpeta de destino:** define `WHATSCLI_INSTALL_DIR` antes de ejecutar el instalador.
+- **Actualizar:** cierra las sesiones abiertas de `whatscli` y vuelve a ejecutar el mismo comando.
+- **Repositorio privado:** la descarga directa sin autenticación requiere que el repositorio sea público y tenga una release publicada (al subir una etiqueta `v*`, el [flujo de GitHub Actions](.github/workflows/release.yml) compila y publica los binarios automáticamente). Si el repositorio es privado, define `GITHUB_TOKEN` (o usa `gh release download`) para autenticarte.
 
 ## Empezar
 
@@ -22,7 +47,7 @@ Deja abierta la sesión durante la primera sincronización. WhatsApp decide cuá
 
 La clave se guarda en el llavero del sistema, que en Windows es el Administrador de credenciales. Si no está disponible, WhatsCLI te permite crear una frase de paso. En ese caso tendrás que escribirla al abrir el perfil. Consulta [cómo se protegen y eliminan los datos](SECURITY.md).
 
-## Compilar e instalar
+## Compilar desde el código fuente
 
 ### Windows 11 x64
 
