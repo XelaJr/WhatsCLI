@@ -1,6 +1,6 @@
 # WhatsCLI
 
-WhatsApp en la terminal, con chats y grupos a la izquierda, historial a la derecha y una línea para escribir. Puedes usar el teclado o el ratón. Funciona como un dispositivo vinculado y guarda la sesión y el historial local en una base SQLCipher.
+WhatsApp en la terminal de **Linux y Windows 11 x64**, con chats y grupos a la izquierda, historial a la derecha y una línea para escribir. Puedes usar el teclado o el ratón. Funciona como un dispositivo vinculado y guarda la sesión y el historial local en una base SQLCipher.
 
 ![WhatsCLI en una terminal de 110 columnas, con una conversación ficticia y un borrador](docs/demo.png)
 
@@ -8,7 +8,7 @@ WhatsApp en la terminal, con chats y grupos a la izquierda, historial a la derec
 
 ## Empezar
 
-Si ya tienes el ejecutable, prueba primero la demo. Las conversaciones son ficticias, los envíos se simulan y los datos de la demo se descartan al cerrar.
+Si ya tienes el ejecutable, abre una terminal y prueba la demo. En Windows puedes usar PowerShell en Windows Terminal. Si estás en la carpeta del ejecutable y aún no está instalado, usa `.\whatscli.exe --demo`. Las conversaciones son ficticias, los envíos se simulan y los datos de la demo se descartan al cerrar.
 
 ```sh
 whatscli --demo
@@ -18,11 +18,40 @@ Para utilizar tu cuenta, abre `whatscli` en una terminal interactiva. En el móv
 
 Deja abierta la sesión durante la primera sincronización. WhatsApp decide cuánto historial entrega. Puedes salir con **Ctrl+C** y volver con `whatscli`. El cliente recuperará la sesión mientras siga vinculada y puedas desbloquear el perfil. Si WhatsApp la revoca, tendrás que volver a escanear el QR.
 
-La clave se guarda en el llavero del sistema. Si no está disponible, WhatsCLI te permite crear una frase de paso. En ese caso tendrás que escribirla al abrir el perfil. Es independiente del proceso de vinculación. Consulta [cómo se protegen y eliminan los datos](SECURITY.md).
+**Cada equipo se vincula por separado**. Para usar la misma cuenta en Linux y en Windows, escanea el QR una vez en cada equipo. Evita copiar la base o sincronizar la carpeta del perfil entre ordenadores.
+
+La clave se guarda en el llavero del sistema, que en Windows es el Administrador de credenciales. Si no está disponible, WhatsCLI te permite crear una frase de paso. En ese caso tendrás que escribirla al abrir el perfil. Consulta [cómo se protegen y eliminan los datos](SECURITY.md).
 
 ## Compilar e instalar
 
-El desarrollo y las pruebas locales se han hecho en Linux x86-64. El controlador de [SQLCipher](https://github.com/omnilium/go-sqlcipher) también admite Linux ARM64 y macOS con Apple Silicon. En Windows usa un entorno Linux con WSL y una frase de paso si no hay llavero.
+### Windows 11 x64
+
+El ejecutable `whatscli.exe` funciona de forma nativa, sin WSL. Para **usar el ejecutable** basta con Windows. Lleva SQLCipher y OpenSSL integrados.
+
+Para **compilar desde el código fuente**, instala [Go para Windows x64](https://go.dev/dl/) (versión recomendada 1.27.5), Git y [MSYS2](https://www.msys2.org/). En la terminal **MSYS2 UCRT64** instala el compilador y OpenSSL del mismo entorno.
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl
+```
+
+En PowerShell, ejecuta los siguientes comandos. Si ya tienes el repositorio, empieza en su carpeta y omite las dos primeras líneas.
+
+```powershell
+git clone https://github.com/XelaJr/WhatsCLI.git
+Set-Location WhatsCLI
+.\scripts\windows.ps1 install
+whatscli --demo
+```
+
+El [script de PowerShell](scripts/windows.ps1) instala el programa en `%LOCALAPPDATA%\Programs\WhatsCLI` y añade esa carpeta al PATH del usuario. Si tenías otra terminal abierta, vuelve a abrirla. Puedes ejecutar el programa directamente con `& "$env:LOCALAPPDATA\Programs\WhatsCLI\whatscli.exe" --demo`.
+
+- Para crear solo `bin\whatscli.exe`, usa `.\scripts\windows.ps1 build`.
+- Para elegir el destino sin modificar el PATH, usa `.\scripts\windows.ps1 install -BinDir 'C:\ruta\elegida' -NoPath`.
+- Para actualizar, cierra las sesiones del programa, ejecuta `git pull --ff-only` en la carpeta del repositorio y repite la instalación.
+
+El script reconoce Go en `.tools\go` y UCRT64 en `.tools\ucrt64`, `.tools\msys64\ucrt64` o `C:\msys64\ucrt64`. Para otras ubicaciones, incluye las carpetas `bin` en el PATH de la terminal. El [controlador SQLCipher](https://github.com/omnilium/go-sqlcipher/tree/v0.3.0) no ofrece soporte oficial para Windows. WhatsCLI comprueba esta combinación con [pruebas nativas](docs/pruebas.md).
+
+### Linux y macOS
 
 Necesitas Go 1.26.12 o posterior, un compilador C, Make y los archivos de desarrollo de OpenSSL. El proyecto fija Go 1.27.5 como herramienta preferida. En Debian o Ubuntu, los paquetes de sistema son `build-essential` y `libssl-dev`. En Arch y CachyOS usa `base-devel`, `openssl` y `go`. En macOS instala las herramientas de línea de comandos de Xcode y `brew install go openssl`.
 
@@ -81,6 +110,13 @@ printf '%s\n' 'Nos vemos el sábado' | whatscli --demo send --to 12025550101@s.w
 
 El primer `send` comprueba el destinatario. Para transmitir un mensaje hace falta `--confirm` y una clave de operación. Si se pierde la confirmación del servidor, comprueba el chat antes de reintentar. Reutiliza la misma clave para la misma operación.
 
+En Windows PowerShell 5.1, usa UTF-8 para conservar los acentos al pasar texto por tuberías. El ejemplo solo muestra la vista previa en la demo.
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+'Nos vemos el sábado' | whatscli --demo send --to '12025550101@s.whatsapp.net' --stdin --json
+```
+
 ## Agentes de IA
 
 Puedes usar la CLI con `--json` o iniciar un servidor MCP por entrada y salida estándar. El siguiente ejemplo habilita la lectura de un único chat ficticio.
@@ -98,6 +134,8 @@ Se pueden leer, buscar, enviar y responder mensajes de texto en conversaciones i
 Para desvincular este dispositivo y retirar los datos locales usa `whatscli logout --confirm`. Si perdiste el acceso al perfil, retira primero el dispositivo desde el móvil y consulta [la recuperación de un perfil](SECURITY.md#recuperación-y-borrado).
 
 ## Desarrollo
+
+En Windows usa `.\scripts\windows.ps1 check` con Python 3 disponible como `python.exe`. En Linux y macOS usa los siguientes objetivos de Make.
 
 ```sh
 make check

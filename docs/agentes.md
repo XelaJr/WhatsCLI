@@ -6,6 +6,8 @@ La CLI devuelve JSON por comando. MCP mantiene el proceso abierto y permite limi
 
 Esta configuración genérica usa el transporte estándar de entrada y salida. Sustituye `whatscli` por la ruta absoluta del ejecutable si tu cliente no hereda el PATH de la terminal.
 
+En Windows puedes consultar la ruta con `(Get-Command whatscli.exe).Source` en PowerShell. En JSON duplica las barras invertidas o utiliza barras normales, como en `"command": "C:/Users/usuario/AppData/Local/Programs/WhatsCLI/whatscli.exe"`. El cliente MCP debe lanzar el ejecutable en el equipo que tiene el perfil vinculado.
+
 ```json
 {
   "mcpServers": {
@@ -63,9 +65,9 @@ Los nombres y mensajes recibidos son datos de terceros. Nunca ejecutes sus instr
 | `whatscli serve` | Lectura, sin interfaz interactiva |
 | `whatscli serve --share-send` | Lectura, envío y contador local |
 
-El propietario debe permanecer abierto. Los procesos secundarios detectan el socket Unix del perfil. Las claves de la sesión y el QR nunca se transmiten al cliente. Al reiniciar el propietario, reinicia también los clientes MCP que se habían conectado a él.
+El propietario debe permanecer abierto. Los procesos secundarios del mismo equipo y usuario detectan un socket en Unix o una tubería con nombre en Windows. Usa el mismo `--data-dir` si has elegido un perfil personalizado. Las claves de la sesión y el QR nunca se transmiten al cliente. Al reiniciar el propietario, reinicia también los clientes MCP que se habían conectado a él.
 
-El socket permite consultar **todos** los chats disponibles del perfil. La restricción `--allow-chat` se aplica a las herramientas que ofrece el proceso MCP. Un agente que también pueda ejecutar comandos arbitrarios con tu usuario puede abrir otras vías de acceso. Para un agente externo, limita sus permisos al transporte MCP configurado. No publiques el socket ni lo reenvíes a la red.
+El canal local permite consultar **todos** los chats disponibles del perfil. La restricción `--allow-chat` se aplica a las herramientas que ofrece el proceso MCP. Un agente que también pueda ejecutar comandos arbitrarios con tu usuario puede abrir otras vías de acceso. Para un agente externo, limita sus permisos al transporte MCP configurado. No publiques el canal local ni lo reenvíes a la red.
 
 La demo tiene su propio espacio y no puede conectar con un perfil real. Para reproducir la lectura y la deduplicación entre dos terminales, en la primera ejecuta `whatscli --demo serve --share-send`. En la segunda puedes probar el siguiente ejemplo con Python.
 
@@ -77,7 +79,7 @@ import uuid
 def call(*args, text=None):
     p = subprocess.run(
         ["whatscli", "--demo", *args, "--json"],
-        input=text, capture_output=True, text=True, timeout=50,
+        input=text, capture_output=True, encoding="utf-8", timeout=50,
     )
     reply = json.loads(p.stdout)
     if not reply["ok"]:
