@@ -225,6 +225,32 @@ func TestPrivateScreenAndRevocation(t *testing.T) {
 	}
 }
 
+func TestPasteConsoleLineEndings(t *testing.T) {
+	for _, lineBreak := range []string{"\r", "\n", "\r\n"} {
+		for _, lines := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%q x %d", lineBreak, lines), func(t *testing.T) {
+				a, _, f := fixture(t, 84, 20)
+				press(a, tcell.KeyEnter)
+				a.event(tcell.NewEventPaste(true))
+				typeText(a, "uno")
+				for _, c := range strings.Repeat(lineBreak, lines) {
+					mod := tcell.ModNone
+					if c == '\n' {
+						mod = tcell.ModCtrl
+					}
+					a.event(tcell.NewEventKey(tcell.KeyEnter, 0, mod))
+				}
+				typeText(a, "dos")
+				a.event(tcell.NewEventPaste(false))
+				want := "uno" + strings.Repeat("\n", lines) + "dos"
+				if got := a.draft().value; got != want || len(f.requests) != 0 {
+					t.Fatalf("draft %q, want %q and no sends", got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestPasteNeverExecutesShortcuts(t *testing.T) {
 	a, s, f := fixture(t, 84, 20)
 	press(a, tcell.KeyEnter)

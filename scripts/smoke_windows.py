@@ -75,13 +75,6 @@ class Terminal:
         raw = data.encode("utf-8")
         assert os.write(self.writer, raw) == len(raw)
 
-    def paste(self, text):
-        # Windows Terminal turns each clipboard line break into a single
-        # carriage return before writing bracketed paste to ConPTY. Raw CRLF
-        # on this pipe would instead simulate pressing Enter twice.
-        payload = text.replace("\r\n", "\r").replace("\n", "\r")
-        self.send("\x1b[200~" + payload + "\x1b[201~")
-
     def expect(self, marker, forbidden=None):
         until = time.monotonic() + 10
         while True:
@@ -161,7 +154,8 @@ def run(directory):
         term.expect("Clara")
         term.send("\r")
         term.expect("Enviar")
-        term.paste("TerminalAncla\r\nCafé ñ\r\n\r\nPegadoLinea")
+        # Exercise raw CRLF as well as two intentional line breaks.
+        term.send("\x1b[200~TerminalAncla\r\nCafé ñ\r\rPegadoLinea\x1b[201~")
         term.expect("PegadoLinea")
         assert not cli(base, "search", "TerminalAncla")["items"]
         term.send("\x10")

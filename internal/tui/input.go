@@ -48,7 +48,13 @@ func (a *app) event(ev tcell.Event) bool {
 				case tcell.KeyRune:
 					p.WriteRune(ev.Rune())
 				case tcell.KeyEnter:
-					p.WriteByte('\r')
+					// ConPTY delivers LF as Ctrl+Enter and CR as Enter.
+					// Keep them distinct until plain normalizes the entire paste.
+					if ev.Modifiers()&tcell.ModCtrl != 0 {
+						p.WriteByte('\n')
+					} else {
+						p.WriteByte('\r')
+					}
 				case tcell.KeyCtrlJ, tcell.KeyLF:
 					p.WriteByte('\n')
 				case tcell.KeyTab:
