@@ -5,7 +5,7 @@ PROGRAM = ./cmd/whatscli
 BINARY = bin/whatscli
 GOFLAGS ?= -mod=readonly
 
-.PHONY: build run demo install test race vet check verify smoke bench audit
+.PHONY: build run demo install test race vet check verify smoke bench bench-cli audit
 
 build:
 	@mkdir -p bin
@@ -44,3 +44,6 @@ bench:
 
 audit:
 	"$(GO)" run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+bench-cli: build
+	"$(PYTHON)" -B scripts/bench_cli.py ./$(BINARY)

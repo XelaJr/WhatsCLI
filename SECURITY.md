@@ -1,0 +1,47 @@
+# Seguridad y privacidad
+
+WhatsCLI es un cliente personal no oficial. Un dispositivo vinculado recibe mensajes y material criptográfico de tu cuenta. Instálalo solo en un ordenador de confianza. Las [condiciones de WhatsApp para el EEE](https://www.whatsapp.com/legal/terms-of-service-eea) contemplan restricciones y suspensiones por usos no autorizados. No hay garantía de compatibilidad futura.
+
+## Qué se guarda
+
+- Las claves del dispositivo, los datos necesarios para la conexión, los nombres, el índice de texto y los mensajes recuperados comparten una base [SQLCipher](https://github.com/sqlcipher/sqlcipher). Se comprueba el cifrado en cada conexión. La aplicación rechaza una base sin la configuración requerida.
+- El perfil tiene permisos `0700` y los archivos de sesión usan `0600`. Se comprueba el propietario, se rechazan enlaces en los archivos sensibles y se bloquea el directorio para evitar dos conexiones simultáneas con el mismo dispositivo.
+- En Linux, el perfil está en `$XDG_DATA_HOME/whatscli` o `~/.local/share/whatscli`. En macOS está en `~/Library/Application Support/WhatsCLI`. Puedes elegir otra carpeta con `--data-dir` o `WHATSCLI_HOME`. Usa un directorio dedicado por cuenta, en almacenamiento local y fuera de carpetas compartidas o sincronizadas.
+- El archivo `vault` guarda la versión del método y un identificador aleatorio o una sal. La clave aleatoria de 256 bits se guarda en el llavero del sistema mediante [go-keyring](https://github.com/zalando/go-keyring). Para abrir el perfil hacen falta el identificador, la base y el acceso al mismo llavero.
+- Para evitar el llavero, inicia el perfil por primera vez con `whatscli --passphrase`. Se deriva la clave con Argon2id y una sal aleatoria de 16 bytes, 64 MiB, tres pasadas y cuatro vías, siguiendo la [segunda configuración recomendada de RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html#section-4). Elige varias palabras aleatorias y conserva la frase en un gestor de contraseñas. No se guarda la frase. Perderla impide recuperar la copia local.
+- Un programa puede entregar la frase con `--passphrase-fd N` a través de una tubería privada o un archivo regular propio con permisos restringidos. El descriptor debe ser al menos 3. Evita poner la frase en argumentos, variables de entorno, scripts o historial del shell. No guardes un archivo de contraseña junto al perfil.
+- El QR se genera y se dibuja en la terminal. No se devuelve por JSON, MCP ni el socket. Cualquiera que pueda ver tu terminal, una captura o una grabación podría verlo mientras está activo.
+
+## Datos de los chats
+
+Se guardan el texto y metadatos necesarios para identificar el remitente, responder, buscar, ordenar y mostrar los recibos. La aplicación no descarga los archivos multimedia de las conversaciones. Las importaciones de historial procedentes del móvil sí requieren descargas. Sus referencias pendientes se guardan cifradas para poder reanudar la importación.
+
+Los mensajes de una sola visualización se representan mediante un aviso. Los temporales con caducidad conocida se filtran al vencer y se purgan. Si el cliente detecta que son temporales y desconoce el plazo, oculta su contenido. Se retienen identificadores mínimos para evitar duplicados, reaparición de mensajes vencidos y reutilización de claves de envío.
+
+Los bloqueos de chat y los indicadores de privacidad avanzada que recibe el cliente retiran el contenido de esos chats del índice. Las ediciones y eliminaciones se aplican al recibirlas. Los cambios del móvil pueden llegar tarde, en especial durante la primera sincronización. Una consulta sin conexión solo refleja lo que el equipo conocía cuando estuvo en línea. El borrado local no garantiza la eliminación forense en un SSD ni afecta a copias de seguridad.
+
+La interfaz actualiza el contador local de no leídos. No solicita enviar confirmaciones de lectura ni publicar la presencia en línea. El protocolo multidispositivo necesita enviar confirmaciones técnicas de recepción y sincronización. El uso del cliente puede ser visible en los dispositivos vinculados, la red y los registros del sistema.
+
+## Quién puede acceder
+
+El cifrado en reposo protege los archivos si se copian sin la clave. Cuando la aplicación se ejecuta, los datos descifrados están en memoria. Quien controle tu cuenta del sistema, el llavero desbloqueado o el equipo puede tener acceso. Una cuenta administrativa, software de gestión del equipo o programas maliciosos quedan fuera de esta protección.
+
+La ejecución normal no abre un puerto de escucha. `--share` y `serve` habilitan acceso a todas las conversaciones disponibles para procesos del mismo usuario mediante un socket Unix privado. Se verifican el usuario del sistema y la instancia de servidor. `--share-send` añade el envío y las marcas locales de lectura. Cerrar el propietario corta esa vía de acceso.
+
+Un servidor MCP se comunica por entrada y salida estándar. Autoriza el mínimo de chats, limita el acceso a la consola y configura la aprobación de envíos en el cliente. Los servicios externos que reciban resultados de las herramientas podrán ver el contenido entregado. Revisa su política de datos. Consulta la [guía de agentes](docs/agentes.md).
+
+## Recuperación y borrado
+
+| Situación | Acción |
+|---|---|
+| Solo quieres salir | Pulsa Ctrl+C. La sesión queda guardada. |
+| Se bloqueó el llavero | Desbloquéalo en tu escritorio y vuelve a abrir el mismo perfil. |
+| El QR ha caducado | Sal y abre `whatscli` otra vez para obtener uno nuevo. |
+| El perfil ya está abierto | Cierra el propietario o inícialo con `--share` si necesitas acceso simultáneo. |
+| Quieres desvincular el equipo | Cierra las demás instancias y ejecuta `whatscli logout --confirm` con conexión. Verifica los dispositivos vinculados en el móvil. |
+| Perdiste el equipo o sospechas de un acceso | Retira inmediatamente el dispositivo desde WhatsApp en el móvil. No esperes a que el cliente vuelva a conectarse. |
+| Perdiste la frase o la clave del llavero | Revoca el dispositivo desde el móvil. Si aceptas perder la copia local, usa `whatscli forget --confirm` y vincula de nuevo. |
+
+`forget` elimina los archivos locales de sesión sin solicitar la desvinculación remota. Al recibir una revocación, WhatsCLI bloquea las nuevas lecturas y elimina el perfil de sesión al cerrar normalmente. Si hay un error de permisos o del llavero, revisa el resultado antes de reutilizar la carpeta.
+
+Para informar de un problema, usa un canal privado con el propietario del repositorio. Incluye la versión, el sistema operativo y los pasos para reproducirlo con `--demo`. Evita adjuntar QR, números de teléfono, capturas de conversaciones reales, salidas JSON privadas, archivos del perfil o credenciales.
