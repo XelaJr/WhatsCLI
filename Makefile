@@ -36,6 +36,7 @@ verify:
 
 smoke: build
 	"$(PYTHON)" scripts/smoke.py ./$(BINARY)
+	"$(PYTHON)" -B scripts/smoke_tui.py ./$(BINARY)
 
 check: verify vet race smoke
 

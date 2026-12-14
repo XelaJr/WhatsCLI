@@ -1,0 +1,99 @@
+"""Drive the compiled demo in a real pseudo-terminal. No account or network."""
+
+import errno
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import tempfile
+import termios
+import time
+
+from smoke import BINARY, ID, cli
+
+
+def expect(fd, marker, timeout=5):
+    """Wait for a specific transition without a fixed delay or a terminal log."""
+    until = time.monotonic() + timeout
+    data = b""
+    while marker not in data:
+        if not select.select([fd], [], [], max(0, until - time.monotonic()))[0]:
+            raise TimeoutError(f"Terminal did not display {marker!r}")
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            raise RuntimeError("Terminal exited before completing the test")
+        data = data[-len(marker):] + chunk
+
+
+def finish(pid, fd):
+    os.write(fd, b"\x03")
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        # Drain the final frame and alternate-screen cleanup before joining.
+        if select.select([fd], [], [], 0.1)[0]:
+            try:
+                os.read(fd, 65536)
+            except OSError as err:
+                if err.errno != errno.EIO:
+                    raise
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return status
+    raise TimeoutError("Terminal did not close on Ctrl+C")
+
+
+def run(base):
+    pid, fd = pty.fork()
+    if not pid:
+        try:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 110, 0, 0))
+            os.environ.update(TERM="xterm-256color", COLORTERM="truecolor", LC_ALL="C.UTF-8")
+            os.execv(BINARY, [*base, "--share-send"])
+        finally:
+            os._exit(127)
+    try:
+        expect(fd, b"Clara")
+        os.write(fd, b"\r")
+        expect(fd, b"Enviar")
+        os.write(fd, b"\x1b[200~TerminalAncla\r\nPegadoLinea\x1b[201~")
+        expect(fd, b"PegadoLinea")
+        assert not cli(base, "search", "TerminalAncla")["items"]
+
+        # While hidden, typing and Enter must not alter or submit the draft.
+        os.write(fd, b"\x10")
+        expect(fd, b"Ctrl+P para volver")
+        os.write(fd, b"omitido\r\x10")
+        expect(fd, b"PegadoLinea")
+        assert not cli(base, "search", "TerminalAncla")["items"]
+
+        os.write(fd, b"\r")
+        expect(fd, b"TerminalAncla")
+        until = time.monotonic() + 5
+        while True:
+            hits = cli(base, "search", "TerminalAncla")["items"]
+            if hits and hits[0]["status"] == "sent":
+                break
+            if time.monotonic() >= until:
+                raise TimeoutError("Demo send was not recorded")
+        assert len(hits) == 1 and hits[0]["chat_id"] == ID
+        assert hits[0]["text"] == "TerminalAncla\nPegadoLinea"
+        status = finish(pid, fd)
+        pid = None
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    finally:
+        if pid:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="wc-", dir="/tmp") as directory:
+        os.environ["WHATSCLI_HOME"] = directory
+        run([BINARY, "--demo", "--data-dir", directory])
+        assert not (Path(directory) / "demo" / "local.sock").exists()
+        assert not (Path(directory) / "session.db").exists()
+    print("OK · PTY, multiline paste, screen privacy, explicit send and clean exit")

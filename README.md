@@ -106,4 +106,4 @@ make bench
 make bench-cli
 ```
 
-`make check` verifica módulos, ejecuta `go vet`, las pruebas con detector de carreras y una prueba externa de CLI y MCP con datos ficticios. El último paso usa Python 3 sin paquetes adicionales. `make audit` consulta la base de vulnerabilidades de Go. Los [resultados y las condiciones de las pruebas](docs/pruebas.md) separan los tiempos del almacén, la interfaz y los procesos completos.
+`make check` verifica módulos, ejecuta `go vet` y las pruebas con detector de carreras. Después prueba la terminal, la CLI y MCP con datos ficticios. Este último paso usa Python 3 sin paquetes adicionales. `make audit` consulta la base de vulnerabilidades de Go. Los [resultados y las condiciones de las pruebas](docs/pruebas.md) separan los tiempos del almacén, la interfaz y los procesos completos.

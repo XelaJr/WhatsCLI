@@ -11,7 +11,7 @@ make bench
 make bench-cli
 ```
 
-- `make check` comprueba la integridad de los módulos, el estado de `go.mod` y `go.sum`, ejecuta `go vet` y las pruebas con el detector de carreras en orden aleatorio. Al final compila el ejecutable y ejecuta [una prueba de integración](../scripts/smoke.py) con Python 3.
+- `make check` comprueba la integridad de los módulos, el estado de `go.mod` y `go.sum`, ejecuta `go vet` y las pruebas con el detector de carreras en orden aleatorio. Al final compila el ejecutable y prueba [la CLI y MCP](../scripts/smoke.py) y [la interfaz en una pseudoterminal](../scripts/smoke_tui.py) con Python 3.
 - `make audit` usa `govulncheck` para comprobar las rutas de Go afectadas por vulnerabilidades conocidas. Mantén actualizadas también las bibliotecas nativas, incluido OpenSSL. El análisis de Go no las cubre.
 - `make bench` mide las operaciones del almacén cifrado, la pantalla simulada y la conversión de mensajes del historial.
 - `make bench-cli` mide procesos completos y llamadas MCP a través de tuberías usando [un cliente Python](../scripts/bench_cli.py). Cada respuesta se comprueba antes de aceptar la medición.
@@ -62,7 +62,8 @@ La lectura independiente incluye crear, poblar y cerrar una base de demostració
 - El almacén rechaza una clave incorrecta y conserva el historial, el índice de búsqueda y el estado de los envíos al reabrirse. Se comprueban los permisos, bloqueos y archivos auxiliares de la base.
 - Con dispositivos y eventos simulados se comprueban la reapertura del dispositivo, la reanudación del historial interrumpido, las desconexiones, las restricciones de chats, las citas, la caducidad y la reutilización de claves de envío.
 - La prueba de integración inicia el binario, consulta JSON y verifica la lectura y el envío simulado por MCP y por el socket local. También comprueba el rechazo de operaciones sin permiso.
-- En una terminal virtual se probó la edición, el ocultamiento de la pantalla y la cancelación de la frase de paso. En una sesión de escritorio aislada se verificó la recuperación de una clave de prueba desde el llavero.
+- En una pseudoterminal se comprueba que al pegar varias líneas solo se envía un mensaje tras pulsar Intro y que el teclado no modifica el borrador mientras está oculta la pantalla.
+- En Linux se comprueba que la espera de un llavero sin respuesta respeta el tiempo límite del comando. En una sesión de escritorio aislada también se verificaron la recuperación de una clave desde el llavero y la cancelación de la frase de paso.
 - Para comprobar el acceso a la red se generó un QR real en una terminal de prueba y se verificó su legibilidad en memoria. Se canceló el proceso sin vincular un teléfono. Esta comprobación queda fuera de las pruebas automáticas.
 
 La vinculación completa, el historial y la entrega real entre teléfonos necesitan una cuenta autorizada. Para probarlos en privado, vincula el móvil, deja que finalice la primera sincronización, comprueba los chats y vuelve a abrir la aplicación. Deberías recuperar la sesión sin un segundo QR. Puedes usar tu conversación contigo mismo para comprobar el envío de texto y las respuestas.
