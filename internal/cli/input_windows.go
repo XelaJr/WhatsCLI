@@ -10,6 +10,7 @@ import (
 )
 
 const consoleInput = "CONIN$"
+const passwordFDHelp = "Leer la frase de un HANDLE privado heredado (decimal)"
 
 // PowerShell and other parents can supply synchronous handles without
 // deadline support. Cancel pending reads without closing stdin. Retry if

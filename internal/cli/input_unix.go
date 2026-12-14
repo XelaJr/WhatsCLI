@@ -61,6 +61,7 @@ func readBounded(ctx context.Context, in io.Reader, limit int) ([]byte, error) {
 }
 
 const consoleInput = "/dev/tty"
+const passwordFDHelp = "Leer la frase de un descriptor privado (N ≥ 3)"
 
 func secretReader(ctx context.Context, f *os.File) (func() (byte, error), func()) {
 	fd := int(f.Fd())

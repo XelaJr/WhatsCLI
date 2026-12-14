@@ -244,8 +244,8 @@ func TestPasswordDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	want := "Una frase larga y ficticia"
-	if _, err = fmt.Fprintln(w, want); err != nil {
+	want := "Una frase larga y ficticia con acentos y ñ"
+	if _, err = fmt.Fprint(w, want, "\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
@@ -256,6 +256,35 @@ func TestPasswordDescriptor(t *testing.T) {
 	b, err := passwordFD(t.Context(), fd)
 	if err != nil || string(b) != want {
 		t.Fatal("password input", err)
+	}
+}
+
+func TestPasswordDescriptorRejectsStandardStreams(t *testing.T) {
+	for _, file := range []*os.File{os.Stdin, os.Stdout, os.Stderr} {
+		if _, err := passwordFD(t.Context(), int(file.Fd())); !errors.Is(err, vault.ErrPassword) {
+			t.Fatal("standard stream accepted as a password source", err)
+		}
+	}
+}
+
+func TestPasswordPipeRespectsDeadline(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	fd, err := testutil.Dup(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString("incomplete synthetic input"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if data, err := passwordFD(ctx, fd); !errors.Is(err, context.DeadlineExceeded) || len(data) != 0 {
+		t.Fatal("partial secret returned or timeout ignored", err)
 	}
 }
 

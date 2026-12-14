@@ -168,6 +168,54 @@ def blocked_keyring():
             assert metadata.read_text() == marker and not (path / "session.db").exists()
 
 
+def offline_profile(directory):
+    # Reuse the private, empty directory after the last demo owner closed.
+    # A synthetic vault allows testing the actual OS handle without pairing.
+    path = Path(directory) / "demo"
+    assert not list(path.iterdir())
+    vault = path / "vault"
+    vault.write_text("argon2id-v1:" + secrets.token_hex(16), encoding="ascii")
+    vault.chmod(0o600)
+    password = ("Prueba sintética " + secrets.token_hex(12)).encode()
+    base = [BINARY, "--data-dir", path, "--json"]
+
+    def status(phrase, expected):
+        read, write = os.pipe()
+        try:
+            with os.fdopen(write, "wb") as stream:
+                stream.write(phrase + b"\r\n")
+            if WINDOWS:
+                import msvcrt
+                fd = msvcrt.get_osfhandle(read)
+                os.set_handle_inheritable(fd, True)
+                info = subprocess.STARTUPINFO()
+                info.lpAttributeList = {"handle_list": [fd]}
+                options = {"startupinfo": info, "close_fds": True}
+            else:
+                fd = read
+                options = {"pass_fds": (fd,)}
+            p = subprocess.run(
+                [*base, "status", "--passphrase-fd", str(fd)], capture_output=True,
+                timeout=10, **options,
+            )
+        finally:
+            os.close(read)
+        assert p.returncode == expected and not p.stderr and phrase not in p.stdout
+        response = json.loads(p.stdout)
+        if expected == 0:
+            assert response["ok"] and not response["data"]["linked"]
+        else:
+            assert not response["ok"] and response["error"]["code"] == "profile"
+
+    status(password, 0)
+    db = (path / "session.db").read_bytes()
+    assert db and b"SQLite format 3" not in db and password not in db
+    status(password + b"-wrong", 3)
+    status(password, 0)
+    p = subprocess.run([*base, "forget", "--confirm"], capture_output=True, timeout=10, check=True)
+    assert json.loads(p.stdout)["ok"] and not list(path.iterdir())
+
+
 def main():
     blocked_keyring()
     with tempfile.TemporaryDirectory(prefix="wc-", dir=TEMP_ROOT) as directory:
@@ -191,7 +239,8 @@ def main():
             for marker in ("local.sock", ".whatscli.lock"):
                 assert not (Path(directory) / "demo" / marker).exists()
         assert not (Path(directory) / "session.db").exists()
-    print("OK - CLI, JSON, local IPC, MCP stdio, permissions and deduplication")
+        offline_profile(directory)
+    print("OK - CLI, JSON, local IPC, MCP stdio, permissions, deduplication and encrypted reopen")
 
 
 if __name__ == "__main__":

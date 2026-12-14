@@ -203,7 +203,7 @@ Acceso local
 Perfil
   --data-dir RUTA                  Usar un perfil independiente y privado
   --passphrase                     Crear el perfil con una frase de paso
-  --passphrase-fd N                Leer la frase de un descriptor privado (N ≥ 3)
+  --passphrase-fd N                ` + passwordFDHelp + `
   logout --confirm                 Desvincular el dispositivo y borrar datos locales
   forget --confirm                 Borrar solo datos locales, sin desvincular
   version                          Mostrar la versión

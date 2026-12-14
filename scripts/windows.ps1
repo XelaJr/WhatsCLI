@@ -28,8 +28,8 @@ function Add-UserBin {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
     try {
         $raw = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-        if (([Environment]::ExpandEnvironmentVariables($raw) -split ';').TrimEnd('\') -contains $Directory.TrimEnd('\')) {
-            return
+        foreach ($entry in ([Environment]::ExpandEnvironmentVariables($raw) -split ';')) {
+            if ($entry.Trim().TrimEnd('\') -eq $Directory.TrimEnd('\')) { return }
         }
         $kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path') } else { 'ExpandString' }
         $newPath = if ($raw) { $raw.TrimEnd(';') + ';' + $Directory } else { $Directory }
@@ -73,7 +73,7 @@ try {
     }
     if (-not (Get-Command gcc.exe -CommandType Application -ErrorAction SilentlyContinue) -or
         (& gcc.exe -dumpmachine) -notmatch '^x86_64-w64-mingw32' -or
-        (& gcc.exe -print-file-name=libcrypto.a) -eq 'libcrypto.a') {
+        (& gcc.exe '-print-file-name=libcrypto.a') -eq 'libcrypto.a') {
         throw 'Instala gcc y openssl de MSYS2 UCRT64 y agrega su carpeta bin al PATH de la terminal.'
     }
     $env:GOOS = 'windows'
