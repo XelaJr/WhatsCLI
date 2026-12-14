@@ -3,6 +3,8 @@
 package local
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -26,6 +28,7 @@ const (
 	version        = 1
 	requestLimit   = 128 << 10
 	requestTimeout = 45 * time.Second
+	idleTimeout    = 30 * time.Second
 )
 
 type request struct {
@@ -43,6 +46,7 @@ type response struct {
 	Code       string          `json:",omitempty"`
 	Generation string          `json:",omitempty"`
 	Write      bool            `json:",omitempty"`
+	Demo       bool            `json:",omitempty"`
 	Status     *model.Status   `json:",omitempty"`
 	Chat       *model.Chat     `json:",omitempty"`
 	Chats      *model.Chats    `json:",omitempty"`
@@ -70,7 +74,7 @@ func Listen(ctx context.Context, path string, api model.Access, write bool) (*Se
 	rand.Read(id[:])
 	s := &Server{api: api, write: write, generation: hex.EncodeToString(id[:]), listener: ln, cancel: cancel}
 	s.wg.Go(func() {
-		slots := make(chan struct{}, 32)
+		slots := make(chan struct{}, 64)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -101,67 +105,136 @@ func (s *Server) Close() {
 	s.wg.Wait()
 }
 
+func readBoundedLine(br *bufio.Reader, limit int) ([]byte, error) {
+	var buf []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(buf)+len(frag) > limit {
+			return nil, io.ErrShortBuffer
+		}
+		if err == nil {
+			if len(buf) == 0 {
+				return frag, nil
+			}
+			return append(buf, frag...), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			buf = append(buf, frag...)
+			continue
+		}
+		if len(buf) > 0 || len(frag) > 0 {
+			buf = append(buf, frag...)
+			if errors.Is(err, io.EOF) {
+				return buf, nil
+			}
+		}
+		return nil, err
+	}
+}
+
 func (s *Server) handle(parent context.Context, conn net.Conn) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stop := context.AfterFunc(parent, func() { conn.Close() })
 	defer stop()
-	conn.SetReadDeadline(time.Now().Add(4 * time.Second))
-	dec := json.NewDecoder(io.LimitReader(conn, requestLimit))
-	dec.DisallowUnknownFields()
-	out := json.NewEncoder(conn)
-	var r request
-	if err := dec.Decode(&r); err != nil || r.Version != version {
-		_ = out.Encode(response{Code: "invalid_input"})
-		return
+
+	br := bufio.NewReaderSize(conn, 8192)
+	bw := bufio.NewWriterSize(conn, 16384)
+	out := json.NewEncoder(bw)
+	writeResp := func(resp response) bool {
+		if out.Encode(resp) != nil || bw.Flush() != nil {
+			return false
+		}
+		return true
 	}
-	conn.SetReadDeadline(time.Time{})
-	conn.SetWriteDeadline(time.Now().Add(requestTimeout + 5*time.Second))
-	if r.Method == "hello" {
-		_ = out.Encode(response{Generation: s.generation, Write: s.write})
-		return
-	}
-	if r.Generation != s.generation {
-		_ = out.Encode(response{Code: "closed"})
-		return
-	}
-	// The protocol has one request per connection. A disconnect cancels
-	// work, including long-lived subscriptions and queued sends.
-	if r.Method == "subscribe" || r.Method == "send" {
-		go func() {
-			var buf [1]byte
-			_, _ = conn.Read(buf[:])
-			cancel()
-		}()
-	}
-	if r.Method == "subscribe" {
-		events := s.api.Subscribe(ctx)
-		for {
-			conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
-			if out.Encode(response{}) != nil {
+
+	first := true
+	for {
+		if first {
+			conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+		} else {
+			conn.SetReadDeadline(time.Now().Add(idleTimeout))
+		}
+		line, err := readBoundedLine(br, requestLimit)
+		if err != nil {
+			if first && !errors.Is(err, io.EOF) {
+				conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+				_ = writeResp(response{Code: "invalid_input"})
+			}
+			return
+		}
+		first = false
+		var r request
+		dec := json.NewDecoder(bytes.NewReader(line))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&r); err != nil || r.Version != version {
+			conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			_ = writeResp(response{Code: "invalid_input"})
+			return
+		}
+		conn.SetReadDeadline(time.Time{})
+		conn.SetWriteDeadline(time.Now().Add(requestTimeout + 5*time.Second))
+		if r.Method == "hello" {
+			op, done := context.WithTimeout(ctx, 4*time.Second)
+			st, err := s.api.Status(op)
+			done()
+			if err != nil {
+				if !writeResp(response{Code: model.Code(err)}) {
+					return
+				}
+				continue
+			}
+			if !writeResp(response{Generation: s.generation, Write: s.write, Demo: st.Demo}) {
 				return
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case _, ok := <-events:
-				if !ok {
+			continue
+		}
+		if r.Generation != s.generation {
+			_ = writeResp(response{Code: "closed"})
+			return
+		}
+		// Long-lived subscriptions and sends run one-per-connection so a
+		// client disconnect immediately cancels in-flight work.
+		if r.Method == "subscribe" || r.Method == "send" {
+			go func() {
+				_, _ = br.ReadByte()
+				cancel()
+			}()
+		}
+		if r.Method == "subscribe" {
+			events := s.api.Subscribe(ctx)
+			for {
+				conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+				if !writeResp(response{}) {
 					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case _, ok := <-events:
+					if !ok {
+						return
+					}
 				}
 			}
 		}
+		deadline := time.Now().Add(requestTimeout)
+		if r.Deadline > 0 && time.UnixMilli(r.Deadline).Before(deadline) {
+			deadline = time.UnixMilli(r.Deadline)
+		}
+		op, done := context.WithDeadline(ctx, deadline)
+		result, err := s.dispatch(op, r)
+		done()
+		if err != nil {
+			result = response{Code: model.Code(err)}
+		}
+		if !writeResp(result) {
+			return
+		}
+		if r.Method == "send" {
+			return
+		}
 	}
-	deadline := time.Now().Add(requestTimeout)
-	if r.Deadline > 0 && time.UnixMilli(r.Deadline).Before(deadline) {
-		deadline = time.UnixMilli(r.Deadline)
-	}
-	op, done := context.WithDeadline(ctx, deadline)
-	defer done()
-	result, err := s.dispatch(op, r)
-	if err != nil {
-		result = response{Code: model.Code(err)}
-	}
-	_ = out.Encode(result)
 }
 
 func (s *Server) dispatch(ctx context.Context, r request) (response, error) {

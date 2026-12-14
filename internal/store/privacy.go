@@ -37,7 +37,8 @@ func (w *writer) setLocks(changes map[string]bool, bit int) error {
 
 func (w *writer) lock(jid string, mask int) error {
 	if _, err := w.tx.ExecContext(w.ctx, `
-		UPDATE wc_chats SET locked=locked|?,visible=0,unread=0,name='',name_rank=0,search_name='',last_ts=0
+		UPDATE wc_chats SET locked=locked|?,visible=0,unread=0,name='',name_rank=0,search_name='',last_ts=0,
+			preview='',preview_ts=0,preview_exp=0,preview_dirty=0
 		WHERE jid=?
 	`, mask, jid); err != nil {
 		return err
@@ -54,7 +55,8 @@ func (w *writer) clearBefore(jid string, before int64) error {
 		return err
 	}
 	if _, err := w.tx.ExecContext(w.ctx, `
-		UPDATE wc_chats SET clear_ts=max(clear_ts,?1),unread=CASE WHEN last_ts<=?1 THEN 0 ELSE unread END
+		UPDATE wc_chats SET clear_ts=max(clear_ts,?1),unread=CASE WHEN last_ts<=?1 THEN 0 ELSE unread END,
+			preview_dirty=CASE WHEN preview_ts<=?1 THEN 1 ELSE preview_dirty END
 		WHERE jid=?2
 	`, before, jid); err != nil {
 		return err

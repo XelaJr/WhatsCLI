@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
@@ -31,6 +32,7 @@ type Service struct {
 	transport Transport
 	mu        sync.Mutex
 	state     model.Status
+	cur       atomic.Pointer[model.Status]
 	subs      map[chan struct{}]struct{}
 	expiry    chan struct{}
 	sendSlot  chan struct{}
@@ -40,13 +42,16 @@ var _ model.Access = (*Service)(nil)
 var _ model.Sink = (*Service)(nil)
 
 func New(index Index) *Service {
-	return &Service{
+	initial := model.Status{State: "offline"}
+	s := &Service{
 		index:    index,
-		state:    model.Status{State: "offline"},
+		state:    initial,
 		subs:     make(map[chan struct{}]struct{}),
 		expiry:   make(chan struct{}, 1),
 		sendSlot: make(chan struct{}, 1),
 	}
+	s.cur.Store(&initial)
+	return s
 }
 
 // Attach must be called before starting the connection or serving requests.
@@ -56,9 +61,7 @@ func (s *Service) Attach(t Transport, initial model.Status) {
 }
 
 func (s *Service) Status(ctx context.Context) (model.Status, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.state, ctx.Err()
+	return *s.cur.Load(), ctx.Err()
 }
 
 func (s *Service) SetStatus(st model.Status) {
@@ -73,6 +76,8 @@ func (s *Service) SetStatus(st model.Status) {
 		st.QR = ""
 	}
 	s.state = st
+	snap := st
+	s.cur.Store(&snap)
 	s.notifyLocked()
 }
 
@@ -226,9 +231,25 @@ func (s *Service) MarkRead(ctx context.Context, id string) error {
 // WaitReady takes the fast path on a synchronized session. After subscribing
 // it rechecks the state to avoid losing an event between the poll and wait.
 func WaitReady(ctx context.Context, api model.API, synced bool) error {
+	st, err := api.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if st.Online && (!synced || st.Synced) {
+		return nil
+	}
+	if st.State == "logged_out" || (!st.Linked && st.State == "offline") {
+		return model.ErrUnlinked
+	}
+	if st.State == "error" || st.State == "offline" {
+		return model.ErrOffline
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var updates <-chan struct{}
+	updates := api.Subscribe(ctx)
+	if updates == nil {
+		return model.ErrOffline
+	}
 	for {
 		st, err := api.Status(ctx)
 		if err != nil {
@@ -242,13 +263,6 @@ func WaitReady(ctx context.Context, api model.API, synced bool) error {
 		}
 		if st.State == "error" || st.State == "offline" {
 			return model.ErrOffline
-		}
-		if updates == nil {
-			updates = api.Subscribe(ctx)
-			if updates == nil {
-				return model.ErrOffline
-			}
-			continue
 		}
 		select {
 		case <-ctx.Done():

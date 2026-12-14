@@ -159,11 +159,14 @@ func (c *Client) runImports() {
 			}
 			c.importDone()
 			if downloaded {
-				// Delete the remote copy only after committing the local
-				// index AND retiring the reference. Cleanup is best effort.
-				ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
-				_ = c.api.DeleteMedia(ctx, whatsmeow.MediaHistory, n.GetDirectPath(), n.FileEncSHA256, n.GetEncHandle())
-				cancel()
+				// Delete the remote copy asynchronously after committing the local
+				// index AND retiring the reference so subsequent chunks don't stall.
+				directPath, encHash, encHandle := n.GetDirectPath(), n.FileEncSHA256, n.GetEncHandle()
+				c.workers.Go(func() {
+					ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
+					defer cancel()
+					_ = c.api.DeleteMedia(ctx, whatsmeow.MediaHistory, directPath, encHash, encHandle)
+				})
 			}
 			delay = time.Second
 		}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/XelaJr/WhatsCLI/internal/app"
 	"github.com/XelaJr/WhatsCLI/internal/local"
@@ -51,15 +52,56 @@ func (p output) writeJSON(v envelope) error {
 	if err != nil {
 		return model.ErrInternal
 	}
-	// encoding/json already escapes ASCII controls. Escape C1 and bidi
-	// controls too, without changing the value decoded by JSON consumers.
+	// encoding/json already escapes ASCII controls < 0x20. Escape 0x7f, C1 and
+	// bidi controls too, without changing the value decoded by JSON consumers.
+	// Fast path avoids extra copies when raw is already clean (common case).
+	n := len(raw)
+	i := 0
+	for i < n {
+		b := raw[i]
+		if b >= ' ' && b <= '~' {
+			i++
+			continue
+		}
+		if b < utf8.RuneSelf {
+			break
+		}
+		if b == 0xc2 && i+1 < n {
+			if raw[i+1] >= 0xa0 && raw[i+1] <= 0xbf {
+				i += 2
+				continue
+			}
+			break
+		}
+		if b >= 0xc3 && b <= 0xd7 && i+1 < n && raw[i+1]&0xc0 == 0x80 {
+			i += 2
+			continue
+		}
+		if b == 0xf0 && i+3 < n && raw[i+1] == 0x9f && raw[i+2]&0xc0 == 0x80 && raw[i+3]&0xc0 == 0x80 {
+			i += 4
+			continue
+		}
+		r, sz := utf8.DecodeRune(raw[i:])
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			break
+		}
+		i += sz
+	}
+	if i == n {
+		raw = append(raw, '\n')
+		_, err = p.out.Write(raw)
+		return err
+	}
 	var buf strings.Builder
-	buf.Grow(len(raw) + 1)
-	for _, c := range string(raw) {
-		if unicode.IsControl(c) || unicode.Is(unicode.Bidi_Control, c) {
-			fmt.Fprintf(&buf, "\\u%04x", c)
+	buf.Grow(n + 16)
+	buf.Write(raw[:i])
+	for i < n {
+		r, sz := utf8.DecodeRune(raw[i:])
+		i += sz
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			fmt.Fprintf(&buf, "\\u%04x", r)
 		} else {
-			buf.WriteRune(c)
+			buf.WriteRune(r)
 		}
 	}
 	buf.WriteByte('\n')
@@ -68,15 +110,51 @@ func (p output) writeJSON(v envelope) error {
 }
 
 func safe(value string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '\n' {
-			return '↵'
+	n := len(value)
+	i := 0
+	for i < n {
+		b := value[i]
+		if b >= ' ' && b <= '~' {
+			i++
+			continue
 		}
+		if b < utf8.RuneSelf {
+			break
+		}
+		if b == 0xc2 && i+1 < n && value[i+1] >= 0xa0 && value[i+1] <= 0xbf {
+			i += 2
+			continue
+		}
+		if b >= 0xc3 && b <= 0xd7 && i+1 < n && value[i+1]&0xc0 == 0x80 {
+			i += 2
+			continue
+		}
+		if b == 0xf0 && i+3 < n && value[i+1] == 0x9f && value[i+2]&0xc0 == 0x80 && value[i+3]&0xc0 == 0x80 {
+			i += 4
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(value[i:])
 		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029' {
-			return ' '
+			break
 		}
-		return r
-	}, value)
+		i += sz
+	}
+	if i == n {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(n)
+	b.WriteString(value[:i])
+	for _, r := range value[i:] {
+		if r == '\n' {
+			b.WriteRune('↵')
+		} else if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029' {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 func date(ts int64) string {
 	if ts == 0 {

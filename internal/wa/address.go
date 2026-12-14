@@ -53,8 +53,23 @@ func isChat(j types.JID) bool {
 func parseAddress(s string) types.JID {
 	// ParseJID alone accepts missing user parts, extra '@' signs and
 	// truncating numeric conversions. Require an exact round trip.
-	if len(s) > 64 {
+	if len(s) == 0 || len(s) > 64 {
 		return types.EmptyJID
+	}
+	// Fast zero-allocation path for canonical chat JIDs without device/agent parts.
+	if at := strings.IndexByte(s, '@'); at > 0 && at+1 < len(s) {
+		user, server := s[:at], s[at+1:]
+		switch server {
+		case types.DefaultUserServer, types.HiddenUserServer:
+			if digits(user) {
+				return types.JID{User: user, Server: server}
+			}
+		case types.GroupServer:
+			a, b, compound := strings.Cut(user, "-")
+			if digits(a) && (!compound || digits(b)) {
+				return types.JID{User: user, Server: server}
+			}
+		}
 	}
 	j, err := types.ParseJID(s)
 	if err != nil || j.String() != s {
@@ -133,10 +148,18 @@ func (d *directory) remember(j types.JID, l label) {
 	}
 }
 
-func (d *directory) name(j types.JID, fallback string) label {
+func (d *directory) lookup(j types.JID) label {
 	d.mu.RLock()
 	known := d.names[j]
 	d.mu.RUnlock()
+	return known
+}
+
+func (d *directory) name(j types.JID, fallback string) label {
+	return nameFromKnown(j, d.lookup(j), fallback)
+}
+
+func nameFromKnown(j types.JID, known label, fallback string) label {
 	if known.priority >= 3 {
 		return known
 	}

@@ -17,12 +17,34 @@ var codes = map[string]error{
 var ErrInternal = errors.New("no se pudo completar la operación local")
 
 func Code(err error) string {
-	for k, v := range codes {
-		if errors.Is(err, v) {
-			return k
-		}
+	switch {
+	case errors.Is(err, ErrInvalid):
+		return "invalid_input"
+	case errors.Is(err, ErrNotFound):
+		return "not_found"
+	case errors.Is(err, ErrConflict):
+		return "conflict"
+	case errors.Is(err, ErrOffline):
+		return "offline"
+	case errors.Is(err, ErrSyncing):
+		return "syncing"
+	case errors.Is(err, ErrUnlinked):
+		return "unlinked"
+	case errors.Is(err, ErrLocked):
+		return "locked"
+	case errors.Is(err, ErrUnknown):
+		return "send_unknown"
+	case errors.Is(err, ErrRejected):
+		return "rejected"
+	case errors.Is(err, ErrForbidden):
+		return "forbidden"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "internal"
 	}
-	return "internal"
 }
 
 func FromCode(code string) error {

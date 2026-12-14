@@ -102,6 +102,7 @@ type app struct {
 	generation                  uint64
 	helpTop                     int
 	layout                      layout
+	composerLines               []line
 	paste                       *paste
 	notice                      string
 

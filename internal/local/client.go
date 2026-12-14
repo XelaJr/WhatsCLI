@@ -1,14 +1,29 @@
 package local
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
-	"io"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
 )
+
+type pooledConn struct {
+	conn net.Conn
+	br   *bufio.Reader
+	bw   *bufio.Writer
+}
+
+func newPooledConn(conn net.Conn) *pooledConn {
+	return &pooledConn{
+		conn: conn,
+		br:   bufio.NewReaderSize(conn, 16384),
+		bw:   bufio.NewWriterSize(conn, 4096),
+	}
+}
 
 // Each client pins a generation. A running agent cannot accidentally keep
 // reading from a new account if another process replaces the server.
@@ -16,22 +31,40 @@ type Client struct {
 	path       string
 	generation string
 	Writable   bool
+	Demo       bool
+	pool       chan *pooledConn
+	closed     atomic.Bool
 }
 
 var _ model.Access = (*Client)(nil)
 
 func Connect(ctx context.Context, path string) (*Client, error) {
-	c := &Client{path: path}
+	c := &Client{path: path, pool: make(chan *pooledConn, 8)}
 	resp, err := c.call(ctx, request{Method: "hello"})
 	if err != nil {
+		_ = c.Close()
 		return nil, err
 	}
 	if len(resp.Generation) != 32 {
+		_ = c.Close()
 		return nil, ErrSocket
 	}
 	c.generation = resp.Generation
 	c.Writable = resp.Write
+	c.Demo = resp.Demo
 	return c, nil
+}
+
+func (c *Client) Close() error {
+	c.closed.Store(true)
+	for {
+		select {
+		case pc := <-c.pool:
+			_ = pc.conn.Close()
+		default:
+			return nil
+		}
+	}
 }
 
 func (c *Client) dial(ctx context.Context) (net.Conn, error) {
@@ -51,30 +84,96 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
+func (c *Client) getPooled() *pooledConn {
+	if c.pool == nil || c.closed.Load() {
+		return nil
+	}
+	select {
+	case pc := <-c.pool:
+		return pc
+	default:
+		return nil
+	}
+}
+
+func (c *Client) putPooled(pc *pooledConn) {
+	if c.pool == nil || c.closed.Load() {
+		_ = pc.conn.Close()
+		return
+	}
+	_ = pc.conn.SetDeadline(time.Time{})
+	select {
+	case c.pool <- pc:
+	default:
+		_ = pc.conn.Close()
+	}
+}
+
+func (c *Client) roundTrip(ctx context.Context, pc *pooledConn, r request) (response, error) {
+	stop := context.AfterFunc(ctx, func() { _ = pc.conn.Close() })
+	defer stop()
+	deadline, _ := ctx.Deadline()
+	_ = pc.conn.SetDeadline(deadline)
+	r.Version = version
+	r.Generation = c.generation
+	r.Deadline = deadline.UnixMilli()
+	var out response
+	err := json.NewEncoder(pc.bw).Encode(r)
+	if err == nil {
+		err = pc.bw.Flush()
+	}
+	if err == nil {
+		line, rerr := readBoundedLine(pc.br, 32<<20)
+		if rerr != nil {
+			err = rerr
+		} else {
+			err = json.Unmarshal(line, &out)
+		}
+	}
+	return out, err
+}
+
 func (c *Client) call(ctx context.Context, r request) (response, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout+time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return response{}, err
 	}
+	reusable := r.Method != "send"
+	var out response
+	var err error
+
+	if reusable {
+		if pc := c.getPooled(); pc != nil {
+			out, err = c.roundTrip(ctx, pc, r)
+			if err == nil {
+				if out.Code == "closed" {
+					_ = pc.conn.Close()
+					return response{}, ErrClosed
+				}
+				c.putPooled(pc)
+				if out.Code != "" {
+					return response{}, model.FromCode(out.Code)
+				}
+				return out, nil
+			}
+			_ = pc.conn.Close()
+			if ctx.Err() != nil {
+				return response{}, ctx.Err()
+			}
+			// Stale pooled connection (e.g. idle timeout or server restart);
+			// fall through once to establish a fresh connection.
+		}
+	}
+
 	conn, err := c.dial(ctx)
 	if err != nil {
 		return response{}, err
 	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-	deadline, _ := ctx.Deadline()
-	conn.SetDeadline(deadline)
-	r.Version = version
-	r.Generation = c.generation
-	r.Deadline = deadline.UnixMilli()
-	var out response
-	err = json.NewEncoder(conn).Encode(r)
-	if err == nil {
-		err = json.NewDecoder(io.LimitReader(conn, 32<<20)).Decode(&out)
-	}
+	pc := newPooledConn(conn)
+	out, err = c.roundTrip(ctx, pc, r)
 	if err != nil {
+		_ = pc.conn.Close()
 		if r.Method == "send" {
 			return response{}, model.ErrUnknown
 		}
@@ -84,7 +183,13 @@ func (c *Client) call(ctx context.Context, r request) (response, error) {
 		return response{}, ErrClosed
 	}
 	if out.Code == "closed" {
+		_ = pc.conn.Close()
 		return response{}, ErrClosed
+	}
+	if reusable {
+		c.putPooled(pc)
+	} else {
+		_ = pc.conn.Close()
 	}
 	if out.Code != "" {
 		return response{}, model.FromCode(out.Code)

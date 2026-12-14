@@ -12,38 +12,163 @@ import (
 // a name cannot start a second row, set a window title, inject a bidi override,
 // activate a hyperlink or write to the terminal clipboard.
 func plain(s string, multiline bool) string {
-	for i := 0; ; i++ {
-		if i == len(s) {
-			return s
+	n := len(s)
+	i := 0
+	if multiline {
+		for i < n {
+			b := s[i]
+			if (b >= ' ' && b <= '~') || b == '\n' {
+				i++
+				continue
+			}
+			if b < utf8.RuneSelf {
+				break
+			}
+			if b == 0xc2 && i+1 < n {
+				b1 := s[i+1]
+				if b1 >= 0xa0 && b1 <= 0xbf && b1 != 0xad {
+					i += 2
+					continue
+				}
+				break
+			}
+			if b >= 0xc3 && b <= 0xd7 && i+1 < n && s[i+1]&0xc0 == 0x80 {
+				i += 2
+				continue
+			}
+			if b == 0xf0 && i+3 < n && s[i+1] == 0x9f && s[i+2]&0xc0 == 0x80 && s[i+3]&0xc0 == 0x80 {
+				i += 4
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError && sz == 1 {
+				break
+			}
+			if r == '\u2028' || r == '\u2029' || unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && r != '\u200d' && r != '\u200c') {
+				break
+			}
+			i += sz
 		}
-		if (s[i] < ' ' || s[i] > '~') && !(multiline && s[i] == '\n') {
-			break
+	} else {
+		for i < n {
+			b := s[i]
+			if b >= ' ' && b <= '~' {
+				i++
+				continue
+			}
+			if b < utf8.RuneSelf {
+				break
+			}
+			if b == 0xc2 && i+1 < n {
+				b1 := s[i+1]
+				if b1 >= 0xa0 && b1 <= 0xbf && b1 != 0xad {
+					i += 2
+					continue
+				}
+				break
+			}
+			if b >= 0xc3 && b <= 0xd7 && i+1 < n && s[i+1]&0xc0 == 0x80 {
+				i += 2
+				continue
+			}
+			if b == 0xf0 && i+3 < n && s[i+1] == 0x9f && s[i+2]&0xc0 == 0x80 && s[i+3]&0xc0 == 0x80 {
+				i += 4
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError && sz == 1 {
+				break
+			}
+			if r == '\u2028' || r == '\u2029' || unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && r != '\u200d' && r != '\u200c') {
+				break
+			}
+			i += sz
 		}
 	}
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029':
-			if multiline {
-				return '\n'
+	if i == n {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(n)
+	out.WriteString(s[:i])
+	for i < n {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if (b >= ' ' && b <= '~') || (multiline && b == '\n') {
+				out.WriteByte(b)
+				i++
+				continue
 			}
-			return ' '
-		case r == '\t':
-			return ' '
-		case unicode.IsControl(r):
-			return -1
-		case unicode.Is(unicode.Cf, r) && r != '\u200d' && r != '\u200c':
-			return -1
+			switch b {
+			case '\r':
+				if i+1 < n && s[i+1] == '\n' {
+					i++
+				}
+				if multiline {
+					out.WriteByte('\n')
+				} else {
+					out.WriteByte(' ')
+				}
+			case '\n':
+				out.WriteByte(' ')
+			case '\t':
+				out.WriteByte(' ')
+			}
+			i++
+			continue
 		}
-		return r
-	}, s)
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		i += sz
+		switch {
+		case r == '\u2028' || r == '\u2029':
+			if multiline {
+				out.WriteByte('\n')
+			} else {
+				out.WriteByte(' ')
+			}
+		case unicode.IsControl(r):
+		case unicode.Is(unicode.Cf, r) && r != '\u200d' && r != '\u200c':
+		default:
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
 }
 
-func cells(s string) int { return uniseg.StringWidth(s) }
+func cells(s string) int {
+	n := len(s)
+	w := 0
+	i := 0
+	for i < n {
+		r, sz, ok := nextSafeSingleCell(s, i)
+		if !ok || !canFollowDirectly(s, i+sz) {
+			return w + uniseg.StringWidth(s[i:])
+		}
+		_ = r
+		w++
+		i += sz
+	}
+	return w
+}
 
 // fit returns a prefix that ends at a grapheme boundary.
 func fit(s string, width int) string {
+	if width <= 0 || s == "" {
+		return ""
+	}
+	n := len(s)
 	i := 0
+	for i < n && width > 0 {
+		_, sz, ok := nextSafeSingleCell(s, i)
+		if !ok || !canFollowDirectly(s, i+sz) {
+			break
+		}
+		i += sz
+		width--
+	}
+	if i == n || width == 0 {
+		return s[:i]
+	}
 	state := -1
 	for len(s) > i {
 		cluster, _, size, next := uniseg.FirstGraphemeClusterInString(s[i:], state)
@@ -80,20 +205,39 @@ func wrap(text string, width int) []line {
 	return lines
 }
 
+func wrapInto(dst []line, text string, width int) []line {
+	dst = dst[:0]
+	walkLines(text, width, func(l line) { dst = append(dst, l) })
+	return dst
+}
+
 func walkLines(text string, width int, yield func(line)) {
 	width = max(2, width)
+	n := len(text)
 	start, i, col, breakAt := 0, 0, 0, 0
 	state := -1
-	for i < len(text) {
-		// An ASCII letter may still be followed by a combining mark.
-		// Only skip grapheme segmentation if both bytes are ASCII.
-		g, w, next := text[i:i+1], 1, -1
-		if text[i] >= utf8.RuneSelf || (i+1 < len(text) && text[i+1] >= utf8.RuneSelf) {
-			g, _, w, next = uniseg.FirstGraphemeClusterInString(text[i:], state)
-		}
-		if g == "\n" || (g == " " && col == width) {
+	for i < n {
+		b := text[i]
+		if b == '\n' {
 			yield(line{text[start:i], start})
 			i++
+			start, col, breakAt, state = i, 0, 0, -1
+			continue
+		}
+		var step, w, next int
+		var isSpace bool
+		if _, sz, ok := nextSafeSingleCell(text, i); ok && canFollowDirectly(text, i+sz) {
+			step, w, next = sz, 1, -1
+			isSpace = b == ' '
+		} else {
+			var g string
+			g, _, w, next = uniseg.FirstGraphemeClusterInString(text[i:], state)
+			step = len(g)
+			isSpace = g == " "
+		}
+		if isSpace && col == width {
+			yield(line{text[start:i], start})
+			i += step
 			start, col, breakAt, state = i, 0, 0, -1
 			continue
 		}
@@ -105,10 +249,10 @@ func walkLines(text string, width int, yield func(line)) {
 			start, col, breakAt, state = i, 0, 0, -1
 			continue
 		}
-		i += len(g)
+		i += step
 		col += w
 		state = next
-		if g == " " && i-start > 1 {
+		if isSpace && i-start > 1 {
 			breakAt = i
 		}
 	}
@@ -180,6 +324,15 @@ func (e *editor) eraseWord() {
 
 func (e editor) layout(width int) (lines []line, x, y int) {
 	lines = wrap(e.value, width)
+	for y+1 < len(lines) && lines[y+1].start <= e.pos {
+		y++
+	}
+	x = cells(e.value[lines[y].start:e.pos])
+	return
+}
+
+func (e editor) layoutInto(dst []line, width int) (lines []line, x, y int) {
+	lines = wrapInto(dst, e.value, width)
 	for y+1 < len(lines) && lines[y+1].start <= e.pos {
 		y++
 	}

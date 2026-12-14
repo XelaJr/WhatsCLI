@@ -71,8 +71,8 @@ func (w *writer) moveOverrides(old, target string) error {
 
 func (w *writer) mergeChat(old, target string) error {
 	result, err := w.tx.ExecContext(w.ctx, `
-		INSERT INTO wc_chats(jid,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,read_seq,history_ts,clear_ts,unread,timer,timer_version)
-		SELECT ?,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,read_seq,history_ts,clear_ts,unread,timer,timer_version
+		INSERT INTO wc_chats(jid,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,read_seq,history_ts,clear_ts,unread,timer,timer_version,preview_dirty)
+		SELECT ?,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,read_seq,history_ts,clear_ts,unread,timer,timer_version,1
 		FROM wc_chats WHERE jid=?
 		ON CONFLICT(jid) DO UPDATE SET
 			name=CASE WHEN name='' OR excluded.name_rank>name_rank THEN excluded.name ELSE name END,
@@ -89,7 +89,8 @@ func (w *writer) mergeChat(old, target string) error {
 			unread=max(unread,excluded.unread),
 			timer=CASE WHEN timer IS NULL OR (excluded.timer IS NOT NULL AND excluded.timer_version>timer_version)
 				THEN excluded.timer ELSE timer END,
-			timer_version=max(timer_version,excluded.timer_version)
+			timer_version=max(timer_version,excluded.timer_version),
+			preview_dirty=1
 	`, target, old)
 	if err != nil {
 		return err

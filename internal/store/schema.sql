@@ -15,7 +15,11 @@ CREATE TABLE wc_chats (
     clear_ts INTEGER NOT NULL DEFAULT -1,
     unread INTEGER NOT NULL DEFAULT 0,
     timer INTEGER,
-    timer_version INTEGER NOT NULL DEFAULT 0
+    timer_version INTEGER NOT NULL DEFAULT 0,
+    preview TEXT NOT NULL DEFAULT '',
+    preview_ts INTEGER NOT NULL DEFAULT 0,
+    preview_exp INTEGER NOT NULL DEFAULT 0,
+    preview_dirty INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX wc_chats_recent ON wc_chats(last_ts,seq) WHERE visible=1 AND locked=0;
 CREATE INDEX wc_chats_type ON wc_chats(is_group,last_ts,seq) WHERE visible=1 AND locked=0;
@@ -94,6 +98,13 @@ WHEN OLD.mine=0 AND OLD.kind<>'deleted' AND NEW.kind='deleted' BEGIN
     UPDATE wc_chats SET unread=unread-1 WHERE jid=OLD.jid AND unread>0
         AND (read_ts<OLD.ts OR (read_ts=OLD.ts AND read_seq<OLD.seq));
 END;
+CREATE TRIGGER wc_preview_delete AFTER DELETE ON wc_messages BEGIN
+    UPDATE wc_chats SET preview_dirty=1 WHERE jid=OLD.jid AND preview_dirty=0 AND preview_ts<=OLD.ts;
+END;
+CREATE TRIGGER wc_preview_update AFTER UPDATE OF body,kind,expires,ts,jid ON wc_messages BEGIN
+    UPDATE wc_chats SET preview_dirty=1 WHERE jid=OLD.jid AND preview_dirty=0 AND preview_ts<=OLD.ts;
+    UPDATE wc_chats SET preview_dirty=1 WHERE jid=NEW.jid AND OLD.jid<>NEW.jid AND preview_dirty=0 AND preview_ts<=NEW.ts;
+END;
 
 -- Out-of-order revocations and edits are invisible until the original arrives
 -- and its author can be checked. Deleted payloads are never stored here.
@@ -120,4 +131,4 @@ CREATE TABLE wc_sends (
     digest BLOB NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX wc_sent_chat ON wc_sends(jid);
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;

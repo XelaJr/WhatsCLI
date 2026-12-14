@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -12,15 +11,51 @@ import (
 	"github.com/XelaJr/WhatsCLI/internal/model"
 )
 
-var (
-	chatPattern = regexp.MustCompile(`^([1-9][0-9]{0,19}@(s\.whatsapp\.net|lid)|[0-9]{1,20}(-[0-9]{1,20})?@g\.us)$`)
-	keyPattern  = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
-)
+func asciiDigits(s string, minLen, maxLen int) bool {
+	if len(s) < minLen || len(s) > maxLen {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
 
-func ValidChatID(id string) bool { return chatPattern.MatchString(id) }
+func ValidChatID(id string) bool {
+	at := strings.IndexByte(id, '@')
+	if at <= 0 || at+1 >= len(id) {
+		return false
+	}
+	user, server := id[:at], id[at+1:]
+	switch server {
+	case "s.whatsapp.net", "lid":
+		return user[0] >= '1' && user[0] <= '9' && asciiDigits(user, 1, 20)
+	case "g.us":
+		a, b, compound := strings.Cut(user, "-")
+		return asciiDigits(a, 1, 20) && (!compound || asciiDigits(b, 1, 20))
+	default:
+		return false
+	}
+}
+
+func validKey(key string) bool {
+	if len(key) == 0 || len(key) > 128 {
+		return false
+	}
+	for i := range len(key) {
+		c := key[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == ':' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 func ValidateSend(r model.SendRequest) error {
-	if !ValidChatID(r.ChatID) || (r.Key != "" && !keyPattern.MatchString(r.Key)) || len(r.ReplyTo) > 256 ||
+	if !ValidChatID(r.ChatID) || (r.Key != "" && !validKey(r.Key)) || len(r.ReplyTo) > 256 ||
 		len(r.Text) > model.MaxTextBytes || !utf8.ValidString(r.Text) || strings.TrimSpace(r.Text) == "" {
 		return model.ErrInvalid
 	}
@@ -29,8 +64,8 @@ func ValidateSend(r model.SendRequest) error {
 			return model.ErrInvalid
 		}
 	}
-	for _, c := range r.ReplyTo {
-		if c < '!' || c > '~' {
+	for i := range len(r.ReplyTo) {
+		if r.ReplyTo[i] < '!' || r.ReplyTo[i] > '~' {
 			return model.ErrInvalid
 		}
 	}

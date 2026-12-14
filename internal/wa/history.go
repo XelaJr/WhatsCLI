@@ -75,6 +75,13 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 			}
 			meta := c.historyChat(conversation, chat)
 			b.Chats = append(b.Chats, meta)
+			chatID := meta.ID
+			var dmKnown label
+			var dmDefault string
+			if !meta.Group {
+				dmKnown = c.book.lookup(chat)
+				dmDefault = nameFromKnown(chat, dmKnown, meta.Name).name
+			}
 			// WhatsApp sends the newest message first. Keep equal-timestamp
 			// items ordered with the oldest inserted first.
 			for i, item := range slices.Backward(conversation.GetMessages()) {
@@ -88,7 +95,7 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 				if b.Messages == nil {
 					b.Messages = make([]model.Message, 0, min(i+1, batchSize-size(&b)))
 				}
-				c.historyMessage(&b, web, id, chat, meta.Name)
+				c.historyMessage(&b, web, id, chat, chatID, meta.Name, dmKnown, dmDefault)
 			}
 			if !checkpoint() {
 				return false
@@ -106,13 +113,49 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 	return true
 }
 
-func (c *Client) historyMessage(b *model.Batch, web *waWeb.WebMessageInfo, id, chat types.JID, name string) {
+func (c *Client) historyMessage(b *model.Batch, web *waWeb.WebMessageInfo, id, chat types.JID, chatID, name string, dmKnown label, dmDefault string) {
 	if id.Server == types.GroupServer || web.GetKey().GetFromMe() {
 		// The original address determines how to resolve group members
 		// and our own device aliases; merge only after parsing.
 		if evt, err := c.wa.ParseWebMessage(id, web); err == nil {
-			c.project(b, evt, chat)
+			c.projectWithID(b, evt, chat, chatID, false, label{})
 		}
+		return
+	}
+	// Fast path for plain unwrapped incoming DM conversation messages: avoids
+	// allocating/unwrapping a full transport event and per-message book locks.
+	if raw := web.Message; raw != nil && raw.Conversation != nil && *raw.Conversation != "" &&
+		raw.ExtendedTextMessage == nil && raw.MessageContextInfo == nil && raw.ProtocolMessage == nil &&
+		raw.LimitSharingMessage == nil && raw.Acp2SettingMessage == nil &&
+		raw.DeviceSentMessage == nil && raw.BotInvokeMessage == nil && raw.EphemeralMessage == nil &&
+		raw.ViewOnceMessage == nil && raw.ViewOnceMessageV2 == nil && raw.ViewOnceMessageV2Extension == nil &&
+		raw.SpoilerMessage == nil && raw.BotForwardedMessage == nil && raw.GroupMentionedMessage == nil &&
+		raw.AudioStickerMessage == nil && raw.LottieStickerMessage == nil &&
+		raw.DocumentWithCaptionMessage == nil && raw.EditedMessage == nil &&
+		web.MessageStubType == nil &&
+		web.EphemeralExpirationTimestamp == nil && web.EphemeralDuration == nil && web.EphemeralStartTimestamp == nil {
+		mid := web.GetKey().GetID()
+		ts := int64(web.GetMessageTimestamp())
+		if chat.IsEmpty() || !validMessageID(mid) || ts <= 0 {
+			return
+		}
+		senderName := dmDefault
+		if dmKnown.priority < 3 {
+			if push := web.GetPushName(); push != "" {
+				if trimmed := first(push); trimmed != "" {
+					senderName = trimmed
+				}
+			}
+		}
+		b.Messages = append(b.Messages, model.Message{
+			ID:        mid,
+			ChatID:    chatID,
+			SenderID:  chatID,
+			Sender:    senderName,
+			Timestamp: ts,
+			Kind:      "text",
+			Text:      clipped(*raw.Conversation, model.MaxTextBytes),
+		})
 		return
 	}
 	// In an incoming DM the participant is always the peer. Keep this
@@ -126,7 +169,7 @@ func (c *Client) historyMessage(b *model.Batch, web *waWeb.WebMessageInfo, id, c
 	if evt.Info.PushName == "" {
 		evt.Info.PushName = name
 	}
-	c.project(b, evt.UnwrapRaw(), chat)
+	c.projectWithID(b, evt.UnwrapRaw(), chat, chatID, true, dmKnown)
 }
 
 func (c *Client) historyChat(conv *waHistorySync.Conversation, id types.JID) model.Chat {

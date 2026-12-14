@@ -4,15 +4,18 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
-	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/uniseg"
 )
 
 // A row points into one sanitized message. Offsets avoid retaining a string
 // header and pointers per line, even for pathological batches of newlines.
 // start == -1 designates the date divider before the message.
 type row struct{ item, start, end int32 }
+
+type clockBytes [5]byte
 
 // Only the current page is retained. The cursor trail only contains opaque
 // tokens. Wrapped rows are reused across keystrokes, scrolls and notifications
@@ -22,6 +25,13 @@ type timeline struct {
 	search         editor
 	items          []model.Message
 	bodies         []string
+	clocks         []clockBytes
+	authors        []string
+	authorCells    []int
+	authorWidth    int
+	authorChatID   string
+	authorChatName string
+	authorGroup    bool
 	rows           []row
 	width, scroll  int // lines above the end of the page
 	loading, toTop bool
@@ -36,7 +46,8 @@ func (h *timeline) invalidate() {
 		r := h.rows[i]
 		h.anchorID, h.anchorOffset = h.items[r.item].ID, r.start
 	}
-	h.rows, h.bodies, h.width, h.expires = nil, nil, 0, 0
+	h.rows, h.bodies, h.clocks, h.authors, h.authorCells = nil, nil, nil, nil, nil
+	h.width, h.authorWidth, h.expires = 0, 0, 0
 }
 
 func (h *timeline) set(page model.Messages) {
@@ -47,9 +58,33 @@ func (h *timeline) set(page model.Messages) {
 	}
 }
 
+func dayBounds(t time.Time) (start, end int64) {
+	y, m, d := t.Date()
+	s := time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+	return s.Unix(), s.AddDate(0, 0, 1).Unix()
+}
+
+func formatHHMM(ts int64) clockBytes {
+	t := time.Unix(ts, 0)
+	hh, mm, _ := t.Clock()
+	return clockBytes{
+		byte('0' + hh/10), byte('0' + hh%10), ':',
+		byte('0' + mm/10), byte('0' + mm%10),
+	}
+}
+
+func formatDDMM(t time.Time) clockBytes {
+	_, m, d := t.Date()
+	return clockBytes{
+		byte('0' + d/10), byte('0' + d%10), '/',
+		byte('0' + int(m)/10), byte('0' + int(m)%10),
+	}
+}
+
 func (h *timeline) prepare(width, height int, now time.Time) {
 	width = max(2, width)
-	if h.width != width || (h.expires > 0 && h.expires <= now.Unix()) {
+	nowUnix := now.Unix()
+	if h.width != width || (h.expires > 0 && h.expires <= nowUnix) {
 		h.invalidate()
 		h.width = width
 		h.bodies = make([]string, len(h.items))
@@ -58,35 +93,34 @@ func (h *timeline) prepare(width, height int, now time.Time) {
 			n += strings.Count(m.Text, "\n") + len(m.Text)/width
 		}
 		h.rows = make([]row, 0, n)
-		var previous time.Time
+		var prevStart, prevEnd int64
+		hasPrev := false
 		for i, m := range h.items {
-			if m.ExpiresAt > 0 && m.ExpiresAt <= now.Unix() {
+			if m.ExpiresAt > 0 && m.ExpiresAt <= nowUnix {
 				continue
 			}
 			if m.ExpiresAt > 0 && (h.expires == 0 || m.ExpiresAt < h.expires) {
 				h.expires = m.ExpiresAt
 			}
-			when := time.Unix(m.Timestamp, 0)
-			if !sameDay(when, previous) {
+			if !hasPrev || m.Timestamp < prevStart || m.Timestamp >= prevEnd {
 				h.rows = append(h.rows, row{item: int32(i), start: -1})
-				previous = when
+				prevStart, prevEnd = dayBounds(time.Unix(m.Timestamp, 0))
+				hasPrev = true
 			}
-			body := plain(m.Text, true)
+			var body string
 			if m.Kind == "deleted" {
 				body = "Mensaje eliminado"
-			} else if m.ReplyTo != "" {
-				body = "↳ " + body
-			}
-			if m.Edited && m.Kind != "deleted" {
-				body += "  (editado)"
+			} else {
+				body = plain(m.Text, true)
+				if m.ReplyTo != "" {
+					body = "↳ " + body
+				}
+				if m.Edited {
+					body += "  (editado)"
+				}
 			}
 			h.bodies[i] = body
-			walkLines(body, width, func(l line) {
-				h.rows = append(h.rows, row{int32(i), int32(l.start), int32(l.start + len(l.text))})
-				if m.ID == h.anchorID && int32(l.start) <= h.anchorOffset {
-					h.scroll = -len(h.rows)
-				}
-			})
+			h.appendWrapped(int32(i), body, width, h.anchorID != "" && m.ID == h.anchorID)
 		}
 		if h.scroll < 0 {
 			h.scroll += len(h.rows)
@@ -98,6 +132,140 @@ func (h *timeline) prepare(width, height int, now time.Time) {
 		h.toTop = false
 	}
 	h.scroll = min(max(0, len(h.rows)-height), max(0, h.scroll))
+}
+
+func (h *timeline) appendWrapped(item int32, text string, width int, hasAnchor bool) {
+	rows := h.rows
+	n := len(text)
+	start, i, col, breakAt := 0, 0, 0, 0
+	state := -1
+	anchorOffset := h.anchorOffset
+	for i < n {
+		b := text[i]
+		if b == '\n' {
+			rows = append(rows, row{item, int32(start), int32(i)})
+			if hasAnchor && int32(start) <= anchorOffset {
+				h.scroll = -len(rows)
+			}
+			i++
+			// Fast-track consecutive blank lines without per-row append overhead.
+			if !hasAnchor && i < n && text[i] == '\n' {
+				j := i
+				for j < n && text[j] == '\n' {
+					j++
+				}
+				run := j - i
+				oldLen := len(rows)
+				rows = slices.Grow(rows, run)[:oldLen+run]
+				dst := rows[oldLen : oldLen+run]
+				for k := range dst {
+					pos := int32(i + k)
+					dst[k] = row{item, pos, pos}
+				}
+				i = j
+			}
+			start, col, breakAt, state = i, 0, 0, -1
+			continue
+		}
+		var step, w, next int
+		var isSpace bool
+		if b < utf8.RuneSelf {
+			if b >= ' ' && b <= '~' && (i+1 == n || text[i+1] < utf8.RuneSelf || text[i+1] == 0xc3) {
+				step, w, next = 1, 1, -1
+				isSpace = b == ' '
+			} else if _, sz, ok := nextSafeSingleCell(text, i); ok && canFollowDirectly(text, i+sz) {
+				step, w, next = sz, 1, -1
+				isSpace = b == ' '
+			} else {
+				var g string
+				g, _, w, next = uniseg.FirstGraphemeClusterInString(text[i:], state)
+				step = len(g)
+				isSpace = g == " "
+			}
+		} else if b == 0xc3 && i+1 < n && text[i+1]&0xc0 == 0x80 && (i+2 == n || text[i+2] < utf8.RuneSelf || text[i+2] == 0xc3) {
+			step, w, next = 2, 1, -1
+		} else if _, sz, ok := nextSafeSingleCell(text, i); ok && canFollowDirectly(text, i+sz) {
+			step, w, next = sz, 1, -1
+		} else {
+			var g string
+			g, _, w, next = uniseg.FirstGraphemeClusterInString(text[i:], state)
+			step = len(g)
+			isSpace = g == " "
+		}
+		if isSpace && col == width {
+			rows = append(rows, row{item, int32(start), int32(i)})
+			if hasAnchor && int32(start) <= anchorOffset {
+				h.scroll = -len(rows)
+			}
+			i += step
+			start, col, breakAt, state = i, 0, 0, -1
+			continue
+		}
+		if w+col > width && i > start {
+			if breakAt > start {
+				i = breakAt
+			}
+			rows = append(rows, row{item, int32(start), int32(i)})
+			if hasAnchor && int32(start) <= anchorOffset {
+				h.scroll = -len(rows)
+			}
+			start, col, breakAt, state = i, 0, 0, -1
+			continue
+		}
+		i += step
+		col += w
+		state = next
+		if isSpace && i-start > 1 {
+			breakAt = i
+		}
+	}
+	rows = append(rows, row{item, int32(start), int32(n)})
+	if hasAnchor && int32(start) <= anchorOffset {
+		h.scroll = -len(rows)
+	}
+	h.rows = rows
+}
+
+func (h *timeline) ensureLabels(chat model.Chat, nameWidth int) {
+	if h.clocks == nil {
+		h.clocks = make([]clockBytes, len(h.items))
+		for i, m := range h.items {
+			h.clocks[i] = formatHHMM(m.Timestamp)
+		}
+	}
+	if h.authors != nil && h.authorWidth == nameWidth &&
+		h.authorChatID == chat.ID && h.authorChatName == chat.Name && h.authorGroup == chat.Group {
+		return
+	}
+	h.authorWidth = nameWidth
+	h.authorChatID = chat.ID
+	h.authorChatName = chat.Name
+	h.authorGroup = chat.Group
+	h.authors = make([]string, len(h.items))
+	h.authorCells = make([]int, len(h.items))
+	var dmAuthor string
+	var dmCells int
+	dmCached := false
+	for i, m := range h.items {
+		if m.FromMe {
+			h.authors[i] = "Tú"
+			h.authorCells[i] = 2
+			continue
+		}
+		if !chat.Group && chat.Name != "" {
+			if !dmCached {
+				dmAuthor = authorLabel(m, chat, nameWidth)
+				dmCells = cells(dmAuthor)
+				dmCached = true
+			}
+			h.authors[i] = dmAuthor
+			h.authorCells[i] = dmCells
+			continue
+		}
+		a := authorLabel(m, chat, nameWidth)
+		h.authors[i] = a
+		h.authorCells[i] = cells(a)
+	}
 }
 
 func (h *timeline) content(r row) string { return h.bodies[r.item][r.start:r.end] }
@@ -116,15 +284,27 @@ func sameDay(a, b time.Time) bool {
 	return a.Year() == b.Year() && a.YearDay() == b.YearDay()
 }
 
-func dayLabel(t, now time.Time) string {
-	switch {
-	case sameDay(t, now):
-		return "Hoy"
-	case sameDay(t, now.AddDate(0, 0, -1)):
-		return "Ayer"
-	default:
-		return t.Format("02/01/2006")
+func formatDayLabel(buf *[10]byte, ts, todayStart, todayEnd, yestStart int64) []byte {
+	if ts >= todayStart && ts < todayEnd {
+		buf[0], buf[1], buf[2] = 'H', 'o', 'y'
+		return buf[:3]
 	}
+	if ts >= yestStart && ts < todayStart {
+		buf[0], buf[1], buf[2], buf[3] = 'A', 'y', 'e', 'r'
+		return buf[:4]
+	}
+	y, m, d := time.Unix(ts, 0).Date()
+	buf[0] = byte('0' + d/10)
+	buf[1] = byte('0' + d%10)
+	buf[2] = '/'
+	buf[3] = byte('0' + int(m)/10)
+	buf[4] = byte('0' + int(m)%10)
+	buf[5] = '/'
+	buf[6] = byte('0' + (y/1000)%10)
+	buf[7] = byte('0' + (y/100)%10)
+	buf[8] = byte('0' + (y/10)%10)
+	buf[9] = byte('0' + y%10)
+	return buf[:]
 }
 
 func identifier(chat model.Chat) string {
@@ -174,21 +354,23 @@ func authorLabel(m model.Message, chat model.Chat, width int) string {
 func (p *painter) receipt(x, y int, state string) {
 	switch state {
 	case "read":
-		p.put(x, y, 2, "✓✓", p.accent)
+		p.putRune(x, y, '✓', p.accent)
+		p.putRune(x+1, y, '✓', p.accent)
 	case "delivered":
-		p.put(x, y, 2, "✓✓", p.muted)
+		p.putRune(x, y, '✓', p.muted)
+		p.putRune(x+1, y, '✓', p.muted)
 	case "sent":
-		p.put(x+1, y, 1, "✓", p.muted)
+		p.putRune(x+1, y, '✓', p.muted)
 	case "pending":
-		p.put(x+1, y, 1, "…", p.muted)
+		p.putRune(x+1, y, '…', p.muted)
 	case "failed":
-		p.put(x+1, y, 1, "!", p.warning)
+		p.putRune(x+1, y, '!', p.warning)
 	case "unknown":
-		p.put(x+1, y, 1, "?", p.warning)
+		p.putRune(x+1, y, '?', p.warning)
 	}
 }
 
-func (a *app) drawHistory(now time.Time) {
+func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) {
 	p, l, h := a.p, a.layout, &a.history
 	x, w := l.mainX+1, l.mainWidth-2
 	nameWidth := max(5, min(15, w/7))
@@ -216,50 +398,54 @@ func (a *app) drawHistory(now time.Time) {
 		p.put(x+(w-cells(text))/2, 2+l.bodyRows/2, w, text, p.muted)
 		return
 	}
+	h.ensureLabels(a.selected, nameWidth)
 	end := len(h.rows) - h.scroll
 	start := max(0, end-l.bodyRows)
 	y := 2 + max(0, l.bodyRows-end)
+	var dateBuf [10]byte
 	for _, r := range h.rows[start:end] {
 		m := h.items[r.item]
 		if r.start < 0 {
-			label := dayLabel(time.Unix(m.Timestamp, 0), now)
-			mid := x + (w-cells(label))/2
+			label := formatDayLabel(&dateBuf, m.Timestamp, todayStart, todayEnd, yestStart)
+			lw := len(label)
+			mid := x + (w-lw)/2
 			p.rule(mid-5, y, 4)
-			p.put(mid, y, w, label, p.muted)
-			p.rule(mid+cells(label)+1, y, 4)
+			p.putASCII(mid, y, w, label, p.muted)
+			p.rule(mid+lw+1, y, 4)
 			y++
 			continue
 		}
 		style := p.text
 		if m.Kind == "deleted" {
-			style = p.muted.Italic(true)
+			style = p.mutedItalic
 		}
 		if a.focus == selectReply && m.ID == h.reply {
 			style = p.active
-			p.fill(bodyX, y, bodyWidth, " ", style)
-			p.put(x-1, y, 1, "▌", p.accent)
+			p.fill(bodyX, y, bodyWidth, ' ', style)
+			p.putRune(x-1, y, '▌', p.accent)
 		}
 		if r.start == 0 {
-			p.put(x, y, 5, time.Unix(m.Timestamp, 0).Format("15:04"), p.muted)
+			clk := h.clocks[r.item]
+			p.putASCII(x, y, 5, clk[:], p.muted)
 			nameStyle := p.name
 			if m.FromMe {
 				p.receipt(bodyX-7, y, m.Status)
 				nameStyle = p.accent
 			}
-			author := authorLabel(m, a.selected, nameWidth)
-			p.put(bodyX-2-cells(author), y, nameWidth, author, nameStyle)
+			p.put(bodyX-2-h.authorCells[r.item], y, nameWidth, h.authors[r.item], nameStyle)
 		}
 		p.put(bodyX, y, bodyWidth, h.content(r), style)
 		y++
 	}
 }
 
-func (a *app) scrollHint(x, y, width int, style tcell.Style) {
+func (a *app) scrollHint(x, y, width int, style styleID) {
 	if a.history.scroll == 0 && a.history.current() == "" {
 		return
 	}
-	hint := " ↓ Ctrl+Fin "
+	const hint = " ↓ Ctrl+Fin "
+	const hintCells = 12
 	if len(hint)+3 <= width {
-		a.p.put(x+width-cells(hint)-1, y, cells(hint), hint, style)
+		a.p.put(x+width-hintCells-1, y, hintCells, hint, style)
 	}
 }

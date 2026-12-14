@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
-	"github.com/gdamore/tcell/v2"
 )
 
 type section struct {
@@ -19,6 +18,30 @@ type layout struct {
 	bodyRows, inputY, inputWidth int
 	sections                     [2]section
 }
+
+var (
+	sectionTitles = [2]string{"Chats", "Grupos"}
+
+	footerCommon   = [5]string{"^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerListFull = [...]string{"↑↓ Elegir", "Intro Abrir", "/ Buscar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerListMed  = [...]string{"↑↓ Elegir", "Intro Abrir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerListSm   = [...]string{"↑↓ Elegir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+
+	footerCompFull = [...]string{"Intro Enviar", "Esc Volver", "^R Responder", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerCompMed  = [...]string{"Intro Enviar", "Esc Volver", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerCompSm   = [...]string{"Intro Enviar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+
+	footerROFull = [...]string{"↑↓ Desplazar", "Esc Volver", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerROSm   = [...]string{"↑↓ Desplazar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+
+	footerChatFull = [...]string{"↑↓ Elegir", "Intro Abrir", "Esc Limpiar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerChatMed  = [...]string{"↑↓ Elegir", "Intro Abrir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerChatSm   = [...]string{"↑↓ Elegir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+
+	footerReplyFull = [...]string{"↑↓ Elegir", "Intro Responder", "Esc Cancelar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerReplyMed  = [...]string{"↑↓ Elegir", "Intro Responder", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+	footerReplySm   = [...]string{"↑↓ Elegir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
+)
 
 func (a *app) draw() {
 	p := a.p
@@ -55,6 +78,8 @@ func (a *app) draw() {
 func (a *app) drawClient(now time.Time) {
 	p, l := a.p, &a.layout
 	w, h := p.width, p.height
+	todayStart, todayEnd := dayBounds(now)
+	yestStart := time.Unix(todayStart, 0).AddDate(0, 0, -1).Unix()
 	switch {
 	case w >= 74:
 		l.sidebar = max(24, min(38, w*3/10))
@@ -67,48 +92,48 @@ func (a *app) drawClient(now time.Time) {
 	p.rule(0, h-2, w)
 	if l.sidebar > 0 && l.mainWidth > 0 {
 		for y := 0; y < h-2; y++ {
-			p.put(l.sidebar, y, 1, "│", p.line)
+			p.putRune(l.sidebar, y, '│', p.line)
 		}
-		p.put(l.sidebar, 1, 1, "┼", p.line)
-		p.put(l.sidebar, h-2, 1, "┴", p.line)
+		p.putRune(l.sidebar, 1, '┼', p.line)
+		p.putRune(l.sidebar, h-2, '┴', p.line)
 	}
 	if l.sidebar > 0 {
-		a.drawSidebar(now)
+		a.drawSidebar(todayStart, todayEnd, yestStart)
 	}
 	if l.mainWidth > 0 {
 		a.drawHeader()
 		a.drawComposer(now)
-		a.drawHistory(now)
+		a.drawHistory(now, todayStart, todayEnd, yestStart)
 	}
 	a.drawFooter()
 }
 
-func (a *app) connectionLabel() (string, tcell.Style) {
+func (a *app) connectionLabel() (string, int, styleID) {
 	p := a.p
 	switch {
 	case a.opts.ReadOnly:
-		return "Solo lectura", p.muted
+		return "Solo lectura", 12, p.muted
 	case a.status.Online && !a.status.Synced:
-		return "Sincronizando", p.warning
+		return "Sincronizando", 13, p.warning
 	case a.status.Demo:
-		return "● Demo", p.accent
+		return "● Demo", 6, p.accent
 	case a.status.Online:
-		return "● En línea", p.accent
+		return "● En línea", 10, p.accent
 	case a.status.State == "connecting":
-		return "◌ Conectando", p.muted
+		return "◌ Conectando", 12, p.muted
 	default:
-		return "○ Sin red", p.warning
+		return "○ Sin red", 9, p.warning
 	}
 }
 
-func (a *app) drawSidebar(now time.Time) {
+func (a *app) drawSidebar(todayStart, todayEnd, yestStart int64) {
 	p, l := a.p, &a.layout
 	width := l.sidebar
-	state, style := a.connectionLabel()
+	state, stateW, style := a.connectionLabel()
 	p.put(1, 0, 8, "WhatsCLI", p.bold)
-	p.put(width-cells(state)-1, 0, cells(state), state, style)
+	p.put(width-stateW-1, 0, stateW, state, style)
 	if a.focus == findChat {
-		p.put(1, 2, 1, "/", p.accent)
+		p.putRune(1, 2, '/', p.accent)
 		p.input(3, 2, width-4, a.search)
 	} else if a.search.value != "" {
 		p.put(1, 2, width-2, elide("/ "+a.search.value, width-2), p.name)
@@ -138,7 +163,9 @@ func (a *app) drawSidebar(now time.Time) {
 	// one entry in each nonempty list remain reachable in small windows.
 	aRows := min(max(1, direct), max(n/2, n-max(1, groups)))
 	bRows := min(max(1, groups), n-aRows)
-	for i, rows := range []int{aRows, bRows} {
+	sectionRows := [2]int{aRows, bRows}
+	var numBuf [16]byte
+	for i, rows := range sectionRows {
 		c := &a.chats[i]
 		nItems := len(c.items)
 		if a.group == i {
@@ -147,31 +174,45 @@ func (a *app) drawSidebar(now time.Time) {
 			}
 		}
 		c.top = max(0, min(c.top, nItems-rows))
-		title := []string{"Chats", "Grupos"}[i]
-		count := strconv.Itoa(nItems)
-		if c.current() != "" || c.next != "" {
-			count = "p. " + strconv.Itoa(len(c.trail)+1)
+		hasUp := c.top > 0 || c.current() != ""
+		hasDown := c.top+rows < nItems || c.next != ""
+		isPaged := c.current() != "" || c.next != ""
+		num := numBuf[:0]
+		if isPaged {
+			num = append(num, 'p', '.', ' ')
+			num = strconv.AppendInt(num, int64(len(c.trail)+1), 10)
+		} else {
+			num = strconv.AppendInt(num, int64(nItems), 10)
 		}
-		if c.top > 0 || c.current() != "" {
-			count = "↑ " + count
+		countW := len(num)
+		if hasUp {
+			countW += 2
 		}
-		if c.top+rows < nItems || c.next != "" {
-			count += " ↓"
+		if hasDown {
+			countW += 2
 		}
 		titleStyle := p.bold
 		if i == a.group && (a.focus == list || a.focus == findChat) {
 			titleStyle = p.accent
 		}
-		end := p.put(1, top, width-2, title, titleStyle)
-		p.rule(end+1, top, width-cells(count)-end-3)
-		p.put(width-cells(count)-1, top, cells(count), count, p.muted)
+		end := p.put(1, top, width-2, sectionTitles[i], titleStyle)
+		p.rule(end+1, top, width-countW-end-3)
+		cx := width - countW - 1
+		if hasUp {
+			p.putRune(cx, top, '↑', p.muted)
+			cx += 2
+		}
+		cx = p.putASCII(cx, top, len(num), num, p.muted)
+		if hasDown {
+			p.putRune(cx+1, top, '↓', p.muted)
+		}
 		top++
 		l.sections[i] = section{top, min(nItems, rows)}
 		if nItems == 0 {
-			p.put(2, top, width-2, "—", p.muted)
+			p.putRune(2, top, '—', p.muted)
 		}
 		for j := range l.sections[i].count {
-			a.drawChat(c.items[c.top+j], top+j, now)
+			a.drawChat(c.items[c.top+j], top+j, todayStart, todayEnd, yestStart)
 		}
 		top += rows
 		// Separate short sections without wasting space on long lists.
@@ -181,23 +222,26 @@ func (a *app) drawSidebar(now time.Time) {
 	}
 }
 
-func (a *app) drawChat(chat model.Chat, y int, now time.Time) {
+func (a *app) drawChat(chat model.Chat, y int, todayStart, todayEnd, yestStart int64) {
 	p, w := a.p, a.layout.sidebar
 	nameStyle, rightStyle := p.text, p.muted
-	prefix := ""
+	var badgeBuf [3]byte
+	badge := badgeBuf[:0]
+	var badgeRune rune
 	if chat.Unread > 0 {
 		nameStyle = p.bold
-		prefix = strconv.Itoa(min(chat.Unread, 99))
+		u := min(chat.Unread, 99)
+		badge = strconv.AppendInt(badge, int64(u), 10)
 		if chat.Unread > 99 {
-			prefix += "+"
+			badge = append(badge, '+')
 		}
 	}
 	if d := a.drafts[chat.ID]; d != nil {
 		switch {
 		case d.issue != "" || len(d.unsent) > 0:
-			prefix = "!"
+			badge, badgeRune = badge[:0], '!'
 		case d.value != "":
-			prefix = "✎"
+			badge, badgeRune = badge[:0], '✎'
 		}
 	}
 	selected := chat.ID == a.selected.ID
@@ -206,33 +250,40 @@ func (a *app) drawChat(chat model.Chat, y int, now time.Time) {
 		if a.focus == list || a.focus == findChat {
 			nameStyle = p.active
 		}
-		p.fill(0, y, w, " ", nameStyle)
-		p.put(0, y, 1, "▌", nameStyle)
+		p.fill(0, y, w, ' ', nameStyle)
+		p.putRune(0, y, '▌', nameStyle)
 		rightStyle = nameStyle
 	}
-	clock := ""
+	x := w - 1
 	if chat.Timestamp > 0 {
-		t := time.Unix(chat.Timestamp, 0)
 		switch {
-		case sameDay(t, now):
-			clock = t.Format("15:04")
-		case sameDay(t, now.AddDate(0, 0, -1)):
-			clock = "Ayer"
+		case chat.Timestamp >= todayStart && chat.Timestamp < todayEnd:
+			clk := formatHHMM(chat.Timestamp)
+			x -= 5
+			p.putASCII(x, y, 5, clk[:], rightStyle)
+		case chat.Timestamp >= yestStart && chat.Timestamp < todayStart:
+			x -= 4
+			p.put(x, y, 4, "Ayer", rightStyle)
 		default:
-			clock = t.Format("02/01")
+			clk := formatDDMM(time.Unix(chat.Timestamp, 0))
+			x -= 5
+			p.putASCII(x, y, 5, clk[:], rightStyle)
 		}
 	}
-	x := w - 1 - cells(clock)
-	p.put(x, y, 5, clock, rightStyle)
-	if prefix != "" {
+	if badgeRune != 0 {
+		s := p.warning
+		if selected {
+			s = nameStyle
+		}
+		x -= 2
+		p.putRune(x, y, badgeRune, s)
+	} else if len(badge) > 0 {
 		s := p.accent
 		if selected {
 			s = nameStyle
-		} else if prefix == "!" || prefix == "✎" {
-			s = p.warning
 		}
-		x -= cells(prefix) + 1
-		p.put(x, y, cells(prefix), prefix, s)
+		x -= len(badge) + 1
+		p.putASCII(x, y, len(badge), badge, s)
 	}
 	p.put(2, y, x-3, elide(chatName(chat), x-3), nameStyle)
 }
@@ -248,9 +299,9 @@ func (a *app) drawHeader() {
 		return
 	}
 	if l.sidebar == 0 && l.mainWidth >= 54 {
-		status, style := a.connectionLabel()
-		end -= cells(status)
-		p.put(end, 0, cells(status), status, style)
+		status, statusW, style := a.connectionLabel()
+		end -= statusW
+		p.put(end, 0, statusW, status, style)
 		end -= 2
 	}
 	name, id := chatName(chat), identifier(chat)
@@ -269,10 +320,12 @@ func (a *app) drawComposer(now time.Time) {
 	x, width := l.mainX+1, l.mainWidth-2
 	l.inputWidth = width - 3
 	d := a.drafts[a.selected.ID]
+	var empty draft
 	if d == nil {
-		d = &draft{}
+		d = &empty
 	}
-	lines, col, row := d.layout(l.inputWidth)
+	lines, col, row := d.layoutInto(a.composerLines, l.inputWidth)
+	a.composerLines = lines
 	count := min(len(lines), 4, max(1, p.height-9))
 	start := max(0, row-count+1)
 	info := ""
@@ -318,7 +371,7 @@ func (a *app) drawComposer(now time.Time) {
 	l.bodyRows = rule - 2
 	p.rule(l.mainX, rule, l.mainWidth)
 	if l.sidebar > 0 {
-		p.put(l.sidebar, rule, 1, "├", p.line)
+		p.putRune(l.sidebar, rule, '├', p.line)
 	}
 	a.scrollHint(l.mainX, rule, l.mainWidth, p.accent)
 	y := l.inputY
@@ -336,7 +389,7 @@ func (a *app) drawComposer(now time.Time) {
 		promptStyle = p.accent
 		p.cursorX, p.cursorY = x+2+col, y+row-start
 	}
-	p.put(x, y, 1, "›", promptStyle)
+	p.putRune(x, y, '›', promptStyle)
 	if d.value == "" {
 		hint := "Intro para escribir"
 		if a.focus == composer {
@@ -366,27 +419,58 @@ func (a *app) drawFooter() {
 	var actions []string
 	switch a.focus {
 	case list:
-		actions = []string{"↑↓ Elegir", "Intro Abrir", "/ Buscar"}
+		switch {
+		case p.width < 45:
+			actions = footerListSm[:]
+		case p.width < 70:
+			actions = footerListMed[:]
+		default:
+			actions = footerListFull[:]
+		}
 	case composer:
 		if a.opts.ReadOnly {
-			actions = []string{"↑↓ Desplazar", "Esc Volver"}
+			if p.width < 45 {
+				actions = footerROSm[:]
+			} else {
+				actions = footerROFull[:]
+			}
 		} else {
-			actions = []string{"Intro Enviar", "Esc Volver", "^R Responder"}
+			switch {
+			case p.width < 45:
+				actions = footerCompSm[:]
+			case p.width < 70:
+				actions = footerCompMed[:]
+			default:
+				actions = footerCompFull[:]
+			}
 		}
 	case findChat:
-		actions = []string{"↑↓ Elegir", "Intro Abrir", "Esc Limpiar"}
-	case findText:
-		actions = []string{"↑↓ Desplazar", "Esc Volver"}
-	case selectReply:
-		actions = []string{"↑↓ Elegir", "Intro Responder", "Esc Cancelar"}
-	}
-	if p.width < 70 {
-		actions = actions[:min(2, len(actions))]
-		if p.width < 45 {
-			actions = actions[:1]
+		switch {
+		case p.width < 45:
+			actions = footerChatSm[:]
+		case p.width < 70:
+			actions = footerChatMed[:]
+		default:
+			actions = footerChatFull[:]
 		}
+	case findText:
+		if p.width < 45 {
+			actions = footerROSm[:]
+		} else {
+			actions = footerROFull[:]
+		}
+	case selectReply:
+		switch {
+		case p.width < 45:
+			actions = footerReplySm[:]
+		case p.width < 70:
+			actions = footerReplyMed[:]
+		default:
+			actions = footerReplyFull[:]
+		}
+	default:
+		actions = footerCommon[:]
 	}
-	actions = append(actions, "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos")
 	p.hints(y, actions...)
 }
 

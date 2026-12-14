@@ -36,14 +36,14 @@ type Status struct {
 type Chat struct {
 	ID           string  `json:"id"`
 	Name         string  `json:"name"`
-	Group        bool    `json:"group"`
-	Unread       int     `json:"unread"`
-	Timestamp    int64   `json:"timestamp"`
 	Preview      string  `json:"preview,omitempty"`
 	Expiration   *uint32 `json:"expiration,omitempty"`
+	Timestamp    int64   `json:"timestamp"`
 	TimerVersion int64   `json:"-"`
+	Unread       int     `json:"unread"`
 	// Higher priority names win. 0 fallback, 1 push name, 2 group title, 3 saved contact.
-	NamePriority int `json:"-"`
+	NamePriority int  `json:"-"`
+	Group        bool `json:"group"`
 }
 
 type Message struct {
@@ -51,14 +51,14 @@ type Message struct {
 	ChatID    string `json:"chat_id"`
 	SenderID  string `json:"sender_id,omitempty"`
 	Sender    string `json:"sender,omitempty"`
-	FromMe    bool   `json:"from_me"`
-	Timestamp int64  `json:"timestamp"`
 	Kind      string `json:"kind"` // text, image, audio, video, document, sticker, deleted, ...
 	Text      string `json:"text"`
 	Status    string `json:"status,omitempty"` // pending, unknown, sent, delivered, read, failed
 	ReplyTo   string `json:"reply_to,omitempty"`
-	Edited    bool   `json:"edited,omitempty"`
+	Timestamp int64  `json:"timestamp"`
 	ExpiresAt int64  `json:"expires_at,omitempty"`
+	FromMe    bool   `json:"from_me"`
+	Edited    bool   `json:"edited,omitempty"`
 }
 
 type Receipt struct {

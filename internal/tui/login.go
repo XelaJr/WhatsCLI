@@ -3,8 +3,6 @@ package tui
 import (
 	"fmt"
 	"strings"
-
-	"github.com/gdamore/tcell/v2"
 )
 
 func (a *app) drawLogin() {
@@ -46,19 +44,18 @@ func (a *app) drawLogin() {
 		}
 		// Half blocks preserve the quiet zone and use two square QR modules
 		// per terminal cell. Never crop, serialize, log or save the payload.
-		ink := tcell.StyleDefault.Foreground(tcell.NewHexColor(0x000000)).Background(tcell.NewHexColor(0xffffff))
 		for row := 0; row < size; row += 2 {
 			for col, dark := range a.qr[row] {
 				lower := row+1 < size && a.qr[row+1][col]
-				glyph := " "
+				glyph := ' '
 				if dark && lower {
-					glyph = "█"
+					glyph = '█'
 				} else if dark {
-					glyph = "▀"
+					glyph = '▀'
 				} else if lower {
-					glyph = "▄"
+					glyph = '▄'
 				}
-				p.put(x+col, y+row/2, 1, glyph, ink)
+				p.putRune(x+col, y+row/2, glyph, p.qrInk)
 			}
 		}
 		return

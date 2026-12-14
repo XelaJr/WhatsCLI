@@ -42,6 +42,7 @@ type Session struct {
 	store     *store.Store
 	wa        *wa.Client
 	server    *local.Server
+	remote    *local.Client
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -110,6 +111,7 @@ func (s *Session) open(ctx context.Context, o Options) error {
 		}
 		if remote != nil {
 			s.API = remote
+			s.remote = remote
 			s.ReadOnly = !remote.Writable
 			s.Remote = true
 			return nil
@@ -164,6 +166,9 @@ func (s *Session) open(ctx context.Context, o Options) error {
 			}
 		}
 	}
+	// Prime expiry metadata synchronously on the already-open connection so the
+	// background expiry worker hits cache instead of opening a second connection.
+	_, _ = s.store.NextExpiry(ctx)
 	s.wg.Go(func() { core.RunExpiry(ctx) })
 	if o.Share {
 		s.server, err = local.Listen(ctx, p.Socket(), core, o.ShareSend)
@@ -186,11 +191,8 @@ func claim(ctx context.Context, p *vault.Profile, o Options) (*local.Client, err
 			return nil, err
 		}
 		if remote, err := local.Connect(ctx, p.Socket()); err == nil {
-			st, err := remote.Status(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if st.Demo != o.Demo {
+			if remote.Demo != o.Demo {
+				_ = remote.Close()
 				return nil, model.ErrForbidden
 			}
 			return remote, nil
@@ -242,6 +244,9 @@ func (s *Session) Close() error {
 		s.cancel()
 		if s.server != nil {
 			s.server.Close()
+		}
+		if s.remote != nil {
+			_ = s.remote.Close()
 		}
 		if s.wa != nil {
 			s.wa.Close()

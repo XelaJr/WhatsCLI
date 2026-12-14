@@ -22,6 +22,23 @@ import (
 	sqlite3 "github.com/omnilium/go-sqlcipher"
 )
 
+const currentSchemaVersion = 2
+
+const migrateV1ToV2 = `
+ALTER TABLE wc_chats ADD COLUMN preview TEXT NOT NULL DEFAULT '';
+ALTER TABLE wc_chats ADD COLUMN preview_ts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE wc_chats ADD COLUMN preview_exp INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE wc_chats ADD COLUMN preview_dirty INTEGER NOT NULL DEFAULT 1;
+CREATE TRIGGER IF NOT EXISTS wc_preview_delete AFTER DELETE ON wc_messages BEGIN
+    UPDATE wc_chats SET preview_dirty=1 WHERE jid=OLD.jid AND preview_dirty=0 AND preview_ts<=OLD.ts;
+END;
+CREATE TRIGGER IF NOT EXISTS wc_preview_update AFTER UPDATE OF body,kind,expires,ts,jid ON wc_messages BEGIN
+    UPDATE wc_chats SET preview_dirty=1 WHERE jid=OLD.jid AND preview_dirty=0 AND preview_ts<=OLD.ts;
+    UPDATE wc_chats SET preview_dirty=1 WHERE jid=NEW.jid AND OLD.jid<>NEW.jid AND preview_dirty=0 AND preview_ts<=NEW.ts;
+END;
+PRAGMA user_version = 2;
+`
+
 var (
 	errOpen    = errors.New("no se pudo abrir la base cifrada, comprueba la clave y la integridad del archivo")
 	errPrivate = errors.New("el archivo de datos y sus auxiliares deben ser archivos privados del usuario")
@@ -32,7 +49,9 @@ var (
 var schema string
 
 type Store struct {
-	db *sql.DB
+	db    *sql.DB
+	epoch *cacheEpoch
+	cache *storeCache
 }
 
 // Open expects a private directory and one owning process. A process that
@@ -51,11 +70,13 @@ func Open(ctx context.Context, path string, key [32]byte) (*Store, error) {
 	if err := prepareFiles(path); err != nil {
 		return nil, err
 	}
-	db := sql.OpenDB(&connector{path: path, key: key})
+	epoch := &cacheEpoch{}
+	db := sql.OpenDB(&connector{path: path, key: key, epoch: epoch})
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(4)
-	s := &Store{db: db}
+	s := &Store{db: db, epoch: epoch, cache: newStoreCache(epoch)}
 	if err := s.initialize(ctx); err != nil {
+		s.cache.wipe()
 		db.Close()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -67,7 +88,10 @@ func Open(ctx context.Context, path string, key [32]byte) (*Store, error) {
 
 func (s *Store) DB() *sql.DB { return s.db }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.cache.wipe()
+	return s.db.Close()
+}
 
 // Pre-create the file privately regardless of the user's umask. SQLite derives
 // the mode of its WAL and shared memory files from that of the main database.
@@ -113,9 +137,10 @@ func prepareFiles(path string) error {
 // driver registrations. A new physical connection always sets the key before
 // its first database read. sql.DB calls Close when the pool is closed.
 type connector struct {
-	path string
-	mu   sync.Mutex
-	key  [32]byte
+	path  string
+	epoch *cacheEpoch
+	mu    sync.Mutex
+	key   [32]byte
 }
 
 func (c *connector) Driver() driver.Driver { return &sqlite3.SQLiteDriver{} }
@@ -173,8 +198,8 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		"_txlock":          {"immediate"},
 		"_secure_delete":   {"on"},
 		"_synchronous":     {"FULL"},
-		"_stmt_cache_size": {"64"},
-		"_cache_size":      {"-4096"},
+		"_stmt_cache_size": {"128"},
+		"_cache_size":      {"-32768"},
 	}
 	path := filepath.ToSlash(c.path)
 	if runtime.GOOS == "windows" {
@@ -190,6 +215,13 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := verifyConnection(ctx, conn); err != nil {
 		conn.Close()
 		return nil, err
+	}
+	if sc, ok := conn.(*sqlite3.SQLiteConn); ok && c.epoch != nil {
+		epoch := c.epoch
+		sc.RegisterCommitHook(func() int {
+			epoch.onExternalCommit()
+			return 0
+		})
 	}
 	return conn, nil
 }
@@ -231,7 +263,26 @@ func pragma(ctx context.Context, conn driver.Conn, name string) (string, bool) {
 	}
 	var values [1]driver.Value
 	ok = len(rows.Columns()) == 1 && rows.Next(values[:]) == nil
-	return fmt.Sprint(values[0]), rows.Close() == nil && ok
+	closed := rows.Close() == nil
+	if !ok || !closed {
+		return "", false
+	}
+	switch v := values[0].(type) {
+	case string:
+		return v, true
+	case int64:
+		switch v {
+		case 0:
+			return "0", true
+		case 1:
+			return "1", true
+		case 2:
+			return "2", true
+		}
+		return fmt.Sprint(v), true
+	default:
+		return fmt.Sprint(v), true
+	}
 }
 
 // The default transaction mode is BEGIN IMMEDIATE. In WAL mode this serializes
@@ -246,10 +297,35 @@ func (s *Store) write(ctx context.Context, f func(*sql.Tx) error) error {
 	if err := f(tx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	s.epoch.inStoreWrite.Add(1)
+	s.epoch.gen.Add(1)
+	err = tx.Commit()
+	s.epoch.gen.Add(1)
+	s.epoch.inStoreWrite.Add(-1)
+	s.cache.wipeIfPopulated()
+	return err
 }
 
 func (s *Store) initialize(ctx context.Context) error {
+	var version int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return errOpen
+	}
+	if version == currentSchemaVersion {
+		var needsWork bool
+		if err := s.db.QueryRowContext(ctx, `
+			SELECT EXISTS(SELECT 1 FROM wc_messages WHERE status=1)
+				OR EXISTS(SELECT 1 FROM wc_overrides WHERE gc>0 AND gc<=unixepoch())
+				OR EXISTS(SELECT 1 FROM wc_messages WHERE expires>0 AND expires<=unixepoch())
+		`).Scan(&needsWork); err != nil {
+			return err
+		}
+		if !needsWork {
+			return nil
+		}
+	} else if version != 0 && version != 1 {
+		return errors.New("la base de datos requiere una versión más reciente de WhatsCLI")
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var version int
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
@@ -260,7 +336,12 @@ func (s *Store) initialize(ctx context.Context) error {
 			if _, err := tx.ExecContext(ctx, schema); err != nil {
 				return fmt.Errorf("no se pudo preparar el índice de mensajes: %w", err)
 			}
+			return nil
 		case 1:
+			if _, err := tx.ExecContext(ctx, migrateV1ToV2); err != nil {
+				return fmt.Errorf("no se pudo actualizar el índice de mensajes: %w", err)
+			}
+		case currentSchemaVersion:
 		default:
 			return errors.New("la base de datos requiere una versión más reciente de WhatsCLI")
 		}

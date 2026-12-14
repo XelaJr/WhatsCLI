@@ -14,13 +14,17 @@ import (
 // whole protobufs: they may carry keys, thumbnails, private quoted messages,
 // download URLs and other metadata that do not belong in the message index.
 func (c *Client) project(b *model.Batch, evt *events.Message, chat types.JID) {
+	if chat.IsEmpty() {
+		return
+	}
+	c.projectWithID(b, evt, chat, chat.User+"@"+chat.Server, false, label{})
+}
+
+func (c *Client) projectWithID(b *model.Batch, evt *events.Message, chat types.JID, id string, hasKnown bool, known label) {
 	info := &evt.Info
 	if chat.IsEmpty() || !validMessageID(info.ID) || info.Timestamp.Unix() <= 0 {
 		return
 	}
-	// Both IDs are already non-device JIDs, so the normal user@server
-	// representation needs no formatting or intermediate interface boxes.
-	id := chat.User + "@" + chat.Server
 	body := evt.Message
 	// Clearing a restriction is accepted only from a new, explicit setting
 	// sent by our own device. An older sync or a peer's message must not
@@ -87,6 +91,8 @@ func (c *Client) project(b *model.Batch, evt *events.Message, chat types.JID) {
 	if m.FromMe {
 		m.Sender = "Tú"
 		m.Status = sentStatus(evt.SourceWebMsg)
+	} else if hasKnown && sender == chat {
+		m.Sender = nameFromKnown(sender, known, info.PushName).name
 	} else {
 		m.Sender = c.book.name(sender, info.PushName).name
 	}
