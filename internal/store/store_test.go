@@ -249,7 +249,7 @@ func TestRollbackAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	searchIDs(t, s, "", "primero")
-	for _, tbl := range []string{"wc_chats", "wc_messages", "wc_overrides", "wc_aliases", "wc_sends"} {
+	for _, tbl := range []string{"wc_chats", "wc_messages", "wc_overrides", "wc_aliases", "wc_sends", "wc_expired"} {
 		var n int
 		if err := s.DB().QueryRowContext(ctx, "SELECT count(*) FROM "+tbl).Scan(&n); err != nil || n != 0 {
 			t.Fatal(tbl, n, err)
@@ -311,5 +311,110 @@ func TestExpiryAndTimers(t *testing.T) {
 	}
 	if got := chat(t, s, groupID); got.Unread != 1 {
 		t.Fatal("badge not decremented", got)
+	}
+}
+
+func TestExpiredBodiesCannotReturnInIncompleteHistory(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	now := time.Now().Unix()
+	expired := inbound(lidID, "expired", "anterior", now-100)
+	expired.SenderID = lidID
+	expired.ExpiresAt = now - 20
+	pending := inbound(groupID, "soon", "temporal", now-50)
+	pending.ExpiresAt = now + 200
+	apply(t, s, model.Batch{Messages: []model.Message{expired, pending}})
+	if _, err := s.DB().ExecContext(ctx, "UPDATE wc_messages SET expires=unixepoch()-1 WHERE mid='soon'"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.PurgeExpired(ctx); err != nil || rows != 1 {
+		t.Fatal(rows, err)
+	}
+	expired.ExpiresAt = 0
+	pending.ExpiresAt = 0
+	apply(t, s, model.Batch{History: true, Messages: []model.Message{expired, pending}})
+	searchIDs(t, s, "", "anterior")
+	searchIDs(t, s, "", "temporal")
+	// The same account can be addressed by phone after the original LID.
+	expired.ChatID = directID
+	expired.SenderID = directID
+	apply(t, s, model.Batch{Aliases: map[string]string{lidID: directID}, History: true, Messages: []model.Message{expired}})
+	searchIDs(t, s, directID, "")
+	// A different author cannot use an expired spoof to suppress an original.
+	pending.SenderID = otherID
+	apply(t, s, model.Batch{History: true, Messages: []model.Message{pending}})
+	searchIDs(t, s, groupID, "temporal", "soon")
+}
+
+func TestSearchIndexIntegrity(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	for i := 0; i < 1000; i += 500 {
+		apply(t, s, fixture(i, 500))
+	}
+	result, err := s.Messages(ctx, model.MessageQuery{Query: "oficina", Limit: 20})
+	if err != nil || len(result.Items) != 20 || result.Next == "" {
+		t.Fatal("common term search failed", err)
+	}
+	next, err := s.Messages(ctx, model.MessageQuery{Query: "oficina", Limit: 20, Cursor: result.Next})
+	if err != nil || len(next.Items) != 20 || next.Items[19].Timestamp >= result.Items[0].Timestamp {
+		t.Fatal("common term ordering failed", err)
+	}
+	check := func() {
+		t.Helper()
+		if _, err := s.DB().ExecContext(ctx, "INSERT INTO wc_search(wc_search) VALUES('integrity-check')"); err != nil {
+			t.Fatal("FTS", err)
+		}
+		var answer string
+		if err := s.DB().QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&answer); err != nil || answer != "ok" {
+			t.Fatal(answer, err)
+		}
+	}
+	check()
+	apply(t, s, model.Batch{Messages: []model.Message{{ChatID: "00000@lid", ID: "1", Kind: "deleted", Timestamp: 1800000000}}})
+	check()
+	// Overlapping phone/LID history exercises UPDATE OR IGNORE and both
+	// FTS triggers for a duplicate protocol ID.
+	apply(t, s, model.Batch{Messages: []model.Message{inbound(directID, "501", "Duplicado sintético", 1700000501)}})
+	apply(t, s, model.Batch{Aliases: map[string]string{"00001@lid": directID}})
+	check()
+	searchIDs(t, s, directID, "duplicado", "501")
+	apply(t, s, model.Batch{Locked: map[string]bool{directID: true}})
+	check()
+	if err := s.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestUnreadTiesAndHistoryReplay(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	old := inbound(groupID, "old", "ya leído", 100)
+	current := inbound(groupID, "current", "sin leer", 100)
+	revoke := func(m model.Message) {
+		m.Kind = "deleted"
+		m.Timestamp = 101
+		apply(t, s, model.Batch{Messages: []model.Message{m}})
+	}
+	apply(t, s, model.Batch{Messages: []model.Message{old}})
+	if err := s.MarkRead(ctx, groupID); err != nil {
+		t.Fatal(err)
+	}
+	apply(t, s, model.Batch{Messages: []model.Message{current}})
+	revoke(old)
+	if got := chat(t, s, groupID); got.Unread != 1 {
+		t.Fatalf("removed new badge with earlier revoke: %+v", got)
+	}
+	revoke(current)
+	if got := chat(t, s, groupID); got.Unread != 0 {
+		t.Fatalf("stale unread badge: %+v", got)
+	}
+	history := model.Batch{History: true, Chats: []model.Chat{{ID: directID, Unread: 1, Timestamp: 200}}, Messages: []model.Message{inbound(directID, "hist", "historial", 200)}}
+	apply(t, s, history)
+	revoke(history.Messages[0])
+	apply(t, s, history)
+	if got := chat(t, s, directID); got.Unread != 0 {
+		t.Fatal("old history restored badge for a revoked message", got)
 	}
 }

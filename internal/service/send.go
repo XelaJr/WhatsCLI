@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	chatPattern = regexp.MustCompile(`^([0-9]{1,24}@(s\.whatsapp\.net|lid)|[0-9]{1,24}(-[0-9]{1,24})?@g\.us)$`)
+	chatPattern = regexp.MustCompile(`^([1-9][0-9]{0,19}@(s\.whatsapp\.net|lid)|[0-9]{1,20}(-[0-9]{1,20})?@g\.us)$`)
 	keyPattern  = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 )
 
@@ -56,8 +56,15 @@ func (s *Service) Send(ctx context.Context, r model.SendRequest) (model.Message,
 	if chat.ID != r.ChatID {
 		return model.Message{}, model.ErrNotFound
 	}
-	if st, _ := s.Status(ctx); !st.Online || s.transport == nil {
+	st, err := s.Status(ctx)
+	if err != nil {
+		return model.Message{}, err
+	}
+	if !st.Online || s.transport == nil {
 		return model.Message{}, model.ErrOffline
+	}
+	if !st.Synced {
+		return model.Message{}, model.ErrSyncing
 	}
 	var reply *model.Message
 	if r.ReplyTo != "" {
@@ -74,10 +81,8 @@ func (s *Service) Send(ctx context.Context, r model.SendRequest) (model.Message,
 		ID: s.transport.NewMessageID(), ChatID: chat.ID, Text: r.Text,
 		FromMe: true, Timestamp: time.Now().Unix(), Kind: "text", Status: "pending", ReplyTo: r.ReplyTo,
 	}
-	var ttl uint32
 	if chat.Expiration != nil && *chat.Expiration > 0 {
-		ttl = *chat.Expiration
-		m.ExpiresAt = m.Timestamp + int64(ttl)
+		m.ExpiresAt = m.Timestamp + int64(*chat.Expiration)
 	}
 	m, created, err := s.index.Reserve(ctx, r.Key, m)
 	if err != nil {
@@ -87,11 +92,13 @@ func (s *Service) Send(ctx context.Context, r model.SendRequest) (model.Message,
 		switch m.Status {
 		case "sent", "delivered", "read":
 			return m, nil
+		case "failed":
+			return m, model.ErrRejected
 		default:
 			return m, model.ErrUnknown
 		}
 	}
-	ttl = 0
+	var ttl uint32
 	if m.ExpiresAt > m.Timestamp {
 		ttl = uint32(m.ExpiresAt - m.Timestamp)
 		signal(s.expiry)
@@ -108,7 +115,7 @@ func (s *Service) Send(ctx context.Context, r model.SendRequest) (model.Message,
 	if sendErr != nil {
 		m.Status = "unknown"
 		outcome := model.ErrUnknown
-		for _, rejection := range []error{model.ErrNotFound, model.ErrForbidden, model.ErrInvalid, model.ErrOffline} {
+		for _, rejection := range []error{model.ErrNotFound, model.ErrForbidden, model.ErrInvalid, model.ErrOffline, model.ErrSyncing} {
 			if errors.Is(sendErr, rejection) {
 				m.Status = "failed"
 				outcome = rejection

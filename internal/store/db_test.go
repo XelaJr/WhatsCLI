@@ -193,3 +193,36 @@ func TestCancelledOpen(t *testing.T) {
 		t.Fatal("cancelled open succeeded")
 	}
 }
+
+func TestPreserveOrphanedFiles(t *testing.T) {
+	for _, suffix := range []string{"-shm", "-wal", "-journal"} {
+		path := filepath.Join(t.TempDir(), "cache.db")
+		if err := os.WriteFile(path+suffix, []byte("orphaned"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(t.Context(), path, testKey()); !errors.Is(err, errOpen) {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("created database over partial profile")
+		}
+		if raw, err := os.ReadFile(path + suffix); err != nil || string(raw) != "orphaned" {
+			t.Fatal("modified orphaned sidecar")
+		}
+	}
+}
+
+func TestRefusesNewerProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "future.db")
+	key := testKey()
+	s := openTest(t, path, key)
+	if _, err := s.DB().ExecContext(t.Context(), "PRAGMA user_version=999"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(t.Context(), path, key); err == nil {
+		t.Fatal("accepted newer schema")
+	}
+}

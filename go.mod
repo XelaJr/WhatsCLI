@@ -1,6 +1,8 @@
 module github.com/XelaJr/WhatsCLI
 
-go 1.26.0
+go 1.26.12
+
+toolchain go1.27.5
 
 require (
 	github.com/gdamore/tcell/v2 v2.13.10
@@ -15,6 +17,7 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	golang.org/x/text v0.45.0
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
@@ -43,5 +46,4 @@ require (
 	golang.org/x/oauth2 v0.35.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	google.golang.org/protobuf v1.36.12 // indirect
 )

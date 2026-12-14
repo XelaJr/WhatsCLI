@@ -102,6 +102,7 @@ func (w *writer) mutate(m model.Message) error {
 		if err != nil {
 			return err
 		}
+		m.SenderID = id
 		change.author = "peer:" + id
 	default:
 		return nil
@@ -109,7 +110,8 @@ func (w *writer) mutate(m model.Message) error {
 	if m.Kind == "deleted" {
 		change.body, change.expires = "", 0
 	} else if m.ExpiresAt > 0 && m.ExpiresAt <= w.now {
-		change.body = ""
+		m.ChatID = jid
+		return w.expire(m)
 	}
 	updated, err := w.applyChange(change)
 	if err != nil || updated {
@@ -125,6 +127,7 @@ func (w *writer) mutate(m model.Message) error {
 		INSERT INTO wc_overrides(jid,mid,author,ts,kind,body,expires,gc)
 		SELECT ?1,?2,?3,?4,?5,?6,?7,?8
 		WHERE NOT EXISTS (SELECT 1 FROM wc_messages WHERE jid=?1 AND mid=?2)
+		  AND NOT EXISTS (SELECT 1 FROM wc_expired WHERE jid=?1 AND mid=?2 AND author=?3)
 		ON CONFLICT(jid,mid,author) DO UPDATE SET
 			ts=excluded.ts,kind=excluded.kind,body=excluded.body,expires=excluded.expires,gc=excluded.gc
 		WHERE kind<>'deleted' AND (excluded.kind='deleted' OR ts<excluded.ts)
@@ -140,7 +143,7 @@ func (w *writer) applyChange(change mutation) (bool, error) {
 			edited_at=CASE WHEN ?2='deleted' THEN 0 ELSE ?3 END,
 			expires=CASE WHEN ?4>0 AND (expires=0 OR ?4<expires) THEN ?4 ELSE expires END
 		WHERE jid=?5 AND mid=?6 AND kind<>'deleted' AND (?2='deleted' OR edited_at<?3)
-			AND ((?7='' AND ?2='deleted') OR (?7='self' AND mine=1) OR (mine=0 AND ?7='peer:'||sender_id))
+			AND ((?7='' AND ?2='deleted') OR ?7=author)
 	`, change.body, change.kind, change.ts, change.expires, change.jid, change.mid, change.author)
 	if err != nil {
 		return false, err
@@ -186,4 +189,19 @@ func (w *writer) resolveOverrides() error {
 		}
 	}
 	return nil
+}
+
+// An already-expired replay can arrive before the first full history batch.
+// Record its identity without writing the body or a display name to SQLite.
+func (w *writer) expire(m model.Message) error {
+	author := "peer:" + m.SenderID
+	if m.FromMe {
+		author = "self"
+	}
+	_, err := w.tx.ExecContext(w.ctx, `
+		INSERT OR IGNORE INTO wc_expired(jid,mid,author) VALUES(?,?,?);
+		DELETE FROM wc_messages WHERE jid=? AND mid=? AND author=?;
+		DELETE FROM wc_overrides WHERE jid=? AND mid=? AND author=?;
+	`, m.ChatID, m.ID, author, m.ChatID, m.ID, author, m.ChatID, m.ID, author)
+	return err
 }

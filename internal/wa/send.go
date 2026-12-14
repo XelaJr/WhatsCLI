@@ -84,6 +84,13 @@ func (c *Client) Send(ctx context.Context, m model.Message, quoted *model.Messag
 	if err != nil {
 		return 0, err
 	}
+	// A new import or reconnect can start between the service's initial
+	// check and the outbox reservation. Reject before handing bytes over.
+	if st := c.state.Load(); !st.Online {
+		return 0, model.ErrOffline
+	} else if !st.Synced {
+		return 0, model.ErrSyncing
+	}
 	resp, err := c.api.SendMessage(ctx, to, payload, whatsmeow.SendRequestExtra{
 		ID:               m.ID,
 		CheckPermissions: true,

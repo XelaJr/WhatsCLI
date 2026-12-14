@@ -172,7 +172,11 @@ func (s *Service) Chats(ctx context.Context, q model.ChatQuery) (model.Chats, er
 	if err := s.requireLinked(ctx); err != nil {
 		return model.Chats{}, err
 	}
-	return s.index.Chats(ctx, q)
+	page, err := s.index.Chats(ctx, q)
+	if e := s.requireLinked(ctx); e != nil {
+		return model.Chats{}, e
+	}
+	return page, err
 }
 func (s *Service) Chat(ctx context.Context, id string) (model.Chat, error) {
 	if err := s.requireLinked(ctx); err != nil {
@@ -181,7 +185,11 @@ func (s *Service) Chat(ctx context.Context, id string) (model.Chat, error) {
 	if !ValidChatID(id) {
 		return model.Chat{}, model.ErrInvalid
 	}
-	return s.index.Chat(ctx, id)
+	c, err := s.index.Chat(ctx, id)
+	if e := s.requireLinked(ctx); e != nil {
+		return model.Chat{}, e
+	}
+	return c, err
 }
 func (s *Service) Messages(ctx context.Context, q model.MessageQuery) (model.Messages, error) {
 	if err := s.requireLinked(ctx); err != nil {
@@ -193,7 +201,11 @@ func (s *Service) Messages(ctx context.Context, q model.MessageQuery) (model.Mes
 	if q.Query == "" && q.ChatID == "" {
 		return model.Messages{}, model.ErrInvalid
 	}
-	return s.index.Messages(ctx, q)
+	page, err := s.index.Messages(ctx, q)
+	if e := s.requireLinked(ctx); e != nil {
+		return model.Messages{}, e
+	}
+	return page, err
 }
 
 func (s *Service) MarkRead(ctx context.Context, id string) error {
@@ -211,12 +223,12 @@ func (s *Service) MarkRead(ctx context.Context, id string) error {
 	return nil
 }
 
-// WaitReady subscribes before looking at state to avoid dropping a fast
-// connection transition between a poll and a blocking wait.
+// WaitReady takes the fast path on a synchronized session. After subscribing
+// it rechecks the state to avoid losing an event between the poll and wait.
 func WaitReady(ctx context.Context, api model.API, synced bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	updates := api.Subscribe(ctx)
+	var updates <-chan struct{}
 	for {
 		st, err := api.Status(ctx)
 		if err != nil {
@@ -228,8 +240,15 @@ func WaitReady(ctx context.Context, api model.API, synced bool) error {
 		if st.State == "logged_out" || (!st.Linked && st.State == "offline") {
 			return model.ErrUnlinked
 		}
-		if st.State == "error" {
+		if st.State == "error" || st.State == "offline" {
 			return model.ErrOffline
+		}
+		if updates == nil {
+			updates = api.Subscribe(ctx)
+			if updates == nil {
+				return model.ErrOffline
+			}
+			continue
 		}
 		select {
 		case <-ctx.Done():

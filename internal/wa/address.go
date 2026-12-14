@@ -1,7 +1,6 @@
 package wa
 
 import (
-	"context"
 	"strings"
 	"sync"
 	"time"
@@ -80,7 +79,7 @@ func normalized(j types.JID) types.JID {
 
 // resolve both canonicalizes the input and asks the index to merge any
 // provisional LID rows. Only transport-supplied aliases are accepted.
-func (d *directory) resolve(ctx context.Context, b *model.Batch, j, alt types.JID) types.JID {
+func (c *Client) resolve(b *model.Batch, j, alt types.JID) types.JID {
 	j = normalized(j)
 	if j.IsEmpty() || j.Server == types.GroupServer {
 		return j
@@ -94,8 +93,8 @@ func (d *directory) resolve(ctx context.Context, b *model.Batch, j, alt types.JI
 			phone = alt
 		} else if known := b.Aliases[lid.String()]; known != "" {
 			return parseAddress(known)
-		} else if d.lids != nil {
-			phone, _ = d.lids.GetPNForLID(ctx, lid)
+		} else if c.book.lids != nil {
+			phone, _ = c.book.lids.GetPNForLID(c.ctx, lid)
 		}
 	case alt.Server == types.HiddenUserServer:
 		lid, phone = alt, j
@@ -108,7 +107,15 @@ func (d *directory) resolve(ctx context.Context, b *model.Batch, j, alt types.JI
 	if b.Aliases == nil {
 		b.Aliases = make(map[string]string)
 	}
-	b.Aliases[lid.String()] = phone.String()
+	source, destination := lid.String(), phone.String()
+	if old := b.Aliases[source]; old != "" && old != destination {
+		// The store rejects conflicting aliases across batches. Handle
+		// collisions here too, before a map assignment can conceal them.
+		c.fail("WhatsApp ha indicado dos números para un mismo contacto. Comprueba la cuenta en el móvil.")
+		c.cancel()
+		return types.EmptyJID
+	}
+	b.Aliases[source] = destination
 	return phone
 }
 

@@ -35,6 +35,8 @@ func indexedFixture(t *testing.T) (*Client, *store.Store) {
 	core.Attach(c, *c.state.Load())
 	c.onEvent(&events.PairSuccess{})
 	c.onEvent(&events.Connected{})
+	c.onEvent(&events.OfflineSyncCompleted{})
+	c.onEvent(&events.HistorySync{Data: &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_INITIAL_BOOTSTRAP.Enum()}})
 	t.Cleanup(c.Close)
 	return c, st
 }
@@ -235,5 +237,20 @@ func TestHistoryStatusAndStorageFailure(t *testing.T) {
 	}
 	if s := c.state.Load(); s.State != "error" || s.Synced || s.Online || strings.Contains(s.Detail, "SENSITIVE_TEST_ERROR") {
 		t.Fatalf("storage error mishandled: %+v", s)
+	}
+}
+
+func TestConflictingAliasWithinHistoryBatchFailsClosed(t *testing.T) {
+	c, st := indexedFixture(t)
+	h := historyBlock()
+	h.PhoneNumberToLidMappings = []*waHistorySync.PhoneNumberToLIDMapping{
+		{LidJID: new(peerLID.String()), PnJID: new(peer.String())},
+		{LidJID: new(peerLID.String()), PnJID: new(owner.String())},
+	}
+	if c.history(h) || c.state.Load().State != "error" || c.state.Load().Synced {
+		t.Fatal("ambiguous participant mapping accepted")
+	}
+	if rows, err := st.Chats(t.Context(), model.ChatQuery{}); err != nil || len(rows.Items) != 0 {
+		t.Fatal("conflicting history persisted", err)
 	}
 }

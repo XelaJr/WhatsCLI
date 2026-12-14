@@ -16,6 +16,7 @@ import (
 )
 
 type syntheticAPI struct {
+	historyAPI
 	offline bool
 	send    func(context.Context, types.JID, *waE2E.Message, whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	logout  error
@@ -101,6 +102,10 @@ func TestSendFailuresAndLogout(t *testing.T) {
 	api := c.api.(*syntheticAPI)
 	ctx := t.Context()
 	m := model.Message{ID: c.NewMessageID(), ChatID: room.String(), Text: "prueba"}
+	if _, err := c.Send(ctx, m, nil, 0); !errors.Is(err, model.ErrSyncing) {
+		t.Fatal("sent before synchronization")
+	}
+	c.history(historyBlock())
 	for _, test := range []struct{ cause, want error }{
 		{whatsmeow.ErrRecipientNotOnWhatsApp, model.ErrNotFound},
 		{whatsmeow.ErrNoPermissionInGroup, model.ErrForbidden},
@@ -142,6 +147,7 @@ func TestSendFailuresAndLogout(t *testing.T) {
 
 func TestCloseCancelsSendsAndQueuedOperations(t *testing.T) {
 	c, _ := fixture(t)
+	c.history(historyBlock())
 	entered := make(chan struct{})
 	c.api.(*syntheticAPI).send = func(ctx context.Context, _ types.JID, _ *waE2E.Message, _ whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		close(entered)

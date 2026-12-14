@@ -78,7 +78,7 @@ func (c *Client) project(b *model.Batch, evt *events.Message, chat types.JID) {
 	sender := chat
 	m.SenderID = id
 	if info.IsFromMe || chat.Server == types.GroupServer || info.Sender.ToNonAD() != info.Chat.ToNonAD() {
-		sender = c.book.resolve(c.ctx, b, info.Sender, info.SenderAlt)
+		sender = c.resolve(b, info.Sender, info.SenderAlt)
 		if sender.IsEmpty() || sender.Server == types.GroupServer {
 			return
 		}

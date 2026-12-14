@@ -27,6 +27,7 @@ func init() {
 // Authenticated requests are kept separate from pairing and event decoding
 // so the complete send path can be exercised without access to an account.
 type requests interface {
+	historyAPI
 	IsLoggedIn() bool
 	IsConnected() bool
 	SendMessage(context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
@@ -37,19 +38,25 @@ type requests interface {
 type Client struct {
 	wa   *whatsmeow.Client
 	api  requests
+	db   *sql.DB
 	sink model.Sink
 	book directory
 
 	initialLink bool // true on the run that creates the session
+	imports     chan struct{}
 	state       atomic.Pointer[model.Status]
 	stateMu     sync.Mutex
-	lifecycle   sync.Mutex
-	ctx         context.Context
-	cancel      context.CancelFunc
-	closed      bool
-	workers     sync.WaitGroup
-	outbound    chan struct{}
-	groupsOnce  sync.Once
+	// Protected by stateMu. A socket connection alone is insufficient to
+	// send safely: pending history can carry locks, aliases and chat timers.
+	offlineDone, bootstrapDone bool
+	pendingImports             int
+	lifecycle                  sync.Mutex
+	ctx                        context.Context
+	cancel                     context.CancelFunc
+	closed                     bool
+	workers                    sync.WaitGroup
+	outbound                   chan struct{}
+	groupsOnce                 sync.Once
 }
 
 // New opens an existing device or prepares a fresh device in memory. It does
@@ -87,16 +94,24 @@ func New(ctx context.Context, db *sql.DB, sink model.Sink) (*Client, error) {
 	// Defer acknowledgement of incoming messages until Apply succeeds. Never
 	// persist the library's additional retry/decrypted payload caches.
 	transport.SynchronousAck = true
+	transport.ManualHistorySyncDownload = true
+	transport.DisableManualHistorySyncReceipt = true
 	transport.SetMaxParallelRetryReceiptHandling(4)
 	// Include lock and deletion actions even during an app-state snapshot.
 	transport.EmitAppStateEventsOnFullSync = true
 	c := &Client{
-		wa:          transport,
-		api:         transport,
-		sink:        sink,
-		initialLink: device.ID == nil,
-		outbound:    make(chan struct{}, 1),
-		book:        directory{lids: container.LIDMap},
+		wa:            transport,
+		api:           transport,
+		db:            db,
+		sink:          sink,
+		initialLink:   device.ID == nil,
+		bootstrapDone: device.ID != nil,
+		imports:       make(chan struct{}, 1),
+		outbound:      make(chan struct{}, 1),
+		book:          directory{lids: container.LIDMap},
+	}
+	if err := c.prepareImports(ctx); err != nil {
+		return nil, errors.New("no se pudo abrir la cola de sincronización de WhatsApp")
 	}
 	c.state.Store(&model.Status{State: "offline", Linked: device.ID != nil})
 	return c, nil
@@ -132,6 +147,7 @@ func (c *Client) Start(ctx context.Context, allowPair bool) error {
 		}
 	}
 	c.update(func(s *model.Status) { s.State = "connecting" })
+	c.workers.Go(c.runImports)
 	c.workers.Go(func() {
 		if !c.initialLink {
 			c.syncContacts(false)
@@ -186,6 +202,7 @@ func (c *Client) update(change func(*model.Status)) {
 	prev := c.state.Load()
 	next := *prev
 	change(&next)
+	next.Synced = next.Online && c.offlineDone && c.bootstrapDone && c.pendingImports == 0
 	if next == *prev {
 		return
 	}
@@ -261,14 +278,6 @@ func (c *Client) loggedOut() {
 	})
 }
 
-func (c *Client) synced() {
-	c.update(func(s *model.Status) {
-		if s.Linked && s.State != "error" {
-			s.Synced = true
-		}
-	})
-}
-
 // Connection events report only safe, actionable messages. Raw errors can
 // include identifiers, handshake material and message data.
 func (c *Client) connectionEvent(raw any) {
@@ -282,18 +291,28 @@ func (c *Client) connectionEvent(raw any) {
 		}
 		c.update(func(s *model.Status) {
 			if s.State != "logged_out" && s.State != "error" {
-				*s = model.Status{State: "online", Linked: true, Online: true, Synced: s.Synced}
+				*s = model.Status{State: "online", Linked: true, Online: true}
 			}
 		})
 		if c.state.Load().Online {
+			c.resumeImports()
 			c.groupsOnce.Do(func() { c.workers.Go(c.loadGroups) })
 		}
+	case *events.OfflineSyncPreview:
+		c.update(func(*model.Status) { c.offlineDone = false })
 	case *events.OfflineSyncCompleted:
-		if !c.initialLink {
-			c.synced()
+		if c.api.IsConnected() && c.api.IsLoggedIn() {
+			// This can arrive before Connected, which runs in a goroutine.
+			c.update(func(*model.Status) { c.offlineDone = true })
 		}
 	case *events.Disconnected:
 		c.update(func(s *model.Status) {
+			c.offlineDone = false
+			if s.Online {
+				// The initial bootstrap only runs once. Reconnecting an
+				// authenticated session must not wait for a second bootstrap.
+				c.bootstrapDone = true
+			}
 			if s.Linked && s.State != "error" {
 				*s = model.Status{State: "disconnected", Linked: true, Detail: "Reconectando…"}
 			}

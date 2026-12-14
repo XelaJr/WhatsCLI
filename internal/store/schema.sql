@@ -10,6 +10,8 @@ CREATE TABLE wc_chats (
     locked INTEGER NOT NULL DEFAULT 0,
     last_ts INTEGER NOT NULL DEFAULT 0,
     read_ts INTEGER NOT NULL DEFAULT -1,
+    read_seq INTEGER NOT NULL DEFAULT 0,
+    history_ts INTEGER NOT NULL DEFAULT -1,
     clear_ts INTEGER NOT NULL DEFAULT -1,
     unread INTEGER NOT NULL DEFAULT 0,
     timer INTEGER,
@@ -25,11 +27,12 @@ CREATE INDEX wc_alias_target ON wc_aliases(target);
 CREATE TABLE wc_messages (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     jid TEXT NOT NULL REFERENCES wc_chats(jid),
-    chat_key TEXT AS (hex(jid)),
+    chat_key TEXT AS (CASE WHEN body<>'' THEN hex(jid) ELSE '' END),
     mid TEXT NOT NULL,
     sender_id TEXT NOT NULL,
     sender TEXT NOT NULL,
     mine INTEGER NOT NULL,
+    author TEXT AS (CASE WHEN mine=1 THEN 'self' ELSE 'peer:'||sender_id END),
     ts INTEGER NOT NULL,
     kind TEXT NOT NULL,
     body TEXT NOT NULL,
@@ -44,6 +47,24 @@ CREATE INDEX wc_messages_clock ON wc_messages(ts,seq,expires);
 CREATE INDEX wc_messages_sender ON wc_messages(sender_id);
 CREATE INDEX wc_messages_expiry ON wc_messages(expires) WHERE expires>0;
 CREATE INDEX wc_pending_send ON wc_messages(status) WHERE status=1;
+
+-- An older history snapshot may omit an ephemeral timer. Keep only the
+-- identifiers needed to prevent the same author's expired payload from
+-- returning. This table is cleared on account changes.
+CREATE TABLE wc_expired (
+    jid TEXT NOT NULL,
+    mid TEXT NOT NULL,
+    author TEXT NOT NULL,
+    PRIMARY KEY (jid,mid,author)
+) WITHOUT ROWID;
+CREATE INDEX wc_expired_author ON wc_expired(author);
+CREATE TRIGGER wc_expiry BEFORE DELETE ON wc_messages WHEN OLD.expires>0 AND OLD.expires<=unixepoch() BEGIN
+    INSERT OR IGNORE INTO wc_expired(jid,mid,author) VALUES(OLD.jid,OLD.mid,OLD.author);
+END;
+CREATE TRIGGER wc_no_replay BEFORE INSERT ON wc_messages
+WHEN EXISTS(SELECT 1 FROM wc_expired WHERE jid=NEW.jid AND mid=NEW.mid AND author=NEW.author) BEGIN
+    SELECT raise(IGNORE);
+END;
 
 -- An external-content index avoids retaining a second copy of every body.
 -- Delete from FTS before deleting or changing the corresponding original row.
@@ -65,11 +86,13 @@ WHEN NEW.body<>'' AND (NEW.body<>OLD.body OR NEW.jid<>OLD.jid) BEGIN
     INSERT INTO wc_search(docid,body,chat_key) VALUES(NEW.seq,NEW.body,NEW.chat_key);
 END;
 CREATE TRIGGER wc_forget_unread AFTER DELETE ON wc_messages WHEN OLD.mine=0 AND OLD.kind<>'deleted' BEGIN
-    UPDATE wc_chats SET unread=unread-1 WHERE jid=OLD.jid AND unread>0 AND read_ts<OLD.ts;
+    UPDATE wc_chats SET unread=unread-1 WHERE jid=OLD.jid AND unread>0
+        AND (read_ts<OLD.ts OR (read_ts=OLD.ts AND read_seq<OLD.seq));
 END;
 CREATE TRIGGER wc_revoke_unread AFTER UPDATE OF kind ON wc_messages
 WHEN OLD.mine=0 AND OLD.kind<>'deleted' AND NEW.kind='deleted' BEGIN
-    UPDATE wc_chats SET unread=unread-1 WHERE jid=OLD.jid AND unread>0 AND read_ts<OLD.ts;
+    UPDATE wc_chats SET unread=unread-1 WHERE jid=OLD.jid AND unread>0
+        AND (read_ts<OLD.ts OR (read_ts=OLD.ts AND read_seq<OLD.seq));
 END;
 
 -- Out-of-order revocations and edits are invisible until the original arrives

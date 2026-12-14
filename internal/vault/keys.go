@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/zalando/go-keyring"
 	"golang.org/x/crypto/argon2"
@@ -25,7 +26,7 @@ const (
 var (
 	ErrKeyring      = errors.New("no se pudo recuperar la clave, desbloquea el llavero del sistema")
 	ErrPassword     = errors.New("hace falta una frase de paso, abre una terminal o utiliza --passphrase-fd")
-	ErrWeakPassword = errors.New("elige una frase de paso de 12 a 1024 bytes")
+	ErrWeakPassword = errors.New("elige una frase de paso de al menos 12 caracteres y hasta 1024 bytes")
 	ErrMismatch     = errors.New("las frases de paso no coinciden")
 	ErrMode         = errors.New("este perfil ya usa el llavero del sistema, omite la opción de frase de paso")
 )
@@ -90,7 +91,7 @@ func passwordKey(prompt Prompt, salt string, create bool) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	if len(bytes.TrimSpace(pass)) < 12 || len(pass) > MaxPasswordBytes {
+	if len(pass) > MaxPasswordBytes || !utf8.Valid(pass) || utf8.RuneCount(bytes.TrimSpace(pass)) < 12 {
 		return [32]byte{}, ErrWeakPassword
 	}
 	nonce, err := hex.DecodeString(salt)
@@ -165,6 +166,13 @@ func (p *Profile) Unlock(opts Keys, create bool) ([32]byte, error) {
 		}
 	}
 	if err = p.writeMeta([]byte(mode + ":" + id)); err != nil {
+		// If rename succeeded but the final directory sync failed, the
+		// metadata may be live. Only delete an unequivocally orphaned key.
+		if mode == ringMode {
+			if _, statErr := os.Lstat(filepath.Join(p.Dir, metaName)); errors.Is(statErr, os.ErrNotExist) {
+				_ = keyring.Delete(service, id)
+			}
+		}
 		return [32]byte{}, err
 	}
 	return key, nil

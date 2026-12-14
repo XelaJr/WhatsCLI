@@ -151,3 +151,12 @@ func TestUnsafeFiles(t *testing.T) {
 		t.Fatal("linked directory", err)
 	}
 }
+
+func TestPasswordCountsCharacters(t *testing.T) {
+	for _, pw := range []string{"☀☀☀☀", "👋👋👋", "              12345  ", "abcdefghijk", "abcdefghijkl\xff"} {
+		_, err := passwordKey(func(bool) ([]byte, error) { return []byte(pw), nil }, "0123456789abcdef0123456789abcdef", true)
+		if !errors.Is(err, ErrWeakPassword) {
+			t.Error("short or malformed passphrase accepted")
+		}
+	}
+}

@@ -148,8 +148,8 @@ func (s *Store) Apply(ctx context.Context, batch model.Batch) error {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO wc_chats(jid,read_ts) VALUES(?,?)
-				ON CONFLICT(jid) DO UPDATE SET unread=0,read_ts=max(read_ts,excluded.read_ts)
+				INSERT INTO wc_chats(jid,read_ts,read_seq) VALUES(?,?,(SELECT coalesce(max(seq),0) FROM wc_messages))
+				ON CONFLICT(jid) DO UPDATE SET unread=0,read_ts=max(read_ts,excluded.read_ts),read_seq=excluded.read_seq
 				WHERE locked=0 AND last_ts<=excluded.read_ts
 			`, jid, until); err != nil {
 				return err
@@ -173,12 +173,15 @@ func (w *writer) metadata(c model.Chat, visible, history bool) error {
 	}
 	// History can initialize a badge, but cannot undo a local read or
 	// increment it again on a replay. Live counts come only from new rows.
-	if !history {
+	historyTS := int64(-1)
+	if history {
+		historyTS = max(c.Timestamp, 0)
+	} else {
 		c.Unread = 0
 	}
 	_, err = w.tx.ExecContext(w.ctx, `
-		INSERT INTO wc_chats(jid,name,name_rank,search_name,is_group,visible,last_ts,unread,timer,timer_version)
-		VALUES(?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO wc_chats(jid,name,name_rank,search_name,is_group,visible,last_ts,unread,timer,timer_version,history_ts)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(jid) DO UPDATE SET
 			name=CASE WHEN excluded.name<>'' AND excluded.name_rank>=name_rank THEN excluded.name ELSE name END,
 			search_name=CASE WHEN excluded.name<>'' AND excluded.name_rank>=name_rank THEN excluded.search_name ELSE search_name END,
@@ -186,13 +189,14 @@ func (w *writer) metadata(c model.Chat, visible, history bool) error {
 			is_group=max(is_group,excluded.is_group),
 			visible=max(visible,excluded.visible),
 			last_ts=max(last_ts,excluded.last_ts),
-			unread=CASE WHEN excluded.last_ts>max(clear_ts,read_ts) AND excluded.last_ts>=last_ts
+			history_ts=max(history_ts,excluded.history_ts),
+			unread=CASE WHEN excluded.history_ts>max(history_ts,clear_ts,read_ts) AND excluded.last_ts>=last_ts
 				THEN max(unread,excluded.unread) ELSE unread END,
 			timer=CASE WHEN excluded.timer IS NOT NULL AND excluded.timer_version>=timer_version THEN excluded.timer ELSE timer END,
 			timer_version=CASE WHEN excluded.timer IS NOT NULL THEN max(timer_version,excluded.timer_version) ELSE timer_version END
 		WHERE locked=0
 	`, jid, c.Name, c.NamePriority, fold(c.Name), c.Group || strings.HasSuffix(jid, "@g.us"), visible,
-		max(c.Timestamp, 0), max(c.Unread, 0), c.Expiration, c.TimerVersion)
+		max(c.Timestamp, 0), max(c.Unread, 0), c.Expiration, c.TimerVersion, historyTS)
 	return err
 }
 
@@ -218,18 +222,15 @@ func (w *writer) add(m model.Message, history bool) (model.Message, bool, error)
 		}
 		m.ExpiresAt = m.Timestamp + state.timer
 	}
-	if m.ExpiresAt > 0 && m.ExpiresAt <= w.now {
-		// A more complete sync may supply a timer missing on a previous copy.
-		_, err := w.tx.ExecContext(w.ctx, `
-			DELETE FROM wc_messages WHERE jid=? AND mid=? AND mine=? AND (mine=1 OR sender_id=?)
-		`, m.ChatID, m.ID, m.FromMe, m.SenderID)
-		return model.Message{}, false, err
-	}
 	if m.SenderID != "" {
 		m.SenderID, err = w.resolve(m.SenderID)
 		if err != nil {
 			return model.Message{}, false, err
 		}
+	}
+	if m.ExpiresAt > 0 && m.ExpiresAt <= w.now {
+		// A more complete sync may supply a timer missing on a previous copy.
+		return model.Message{}, false, w.expire(m)
 	}
 	if m.Kind == "" {
 		m.Kind = "text"
@@ -320,7 +321,13 @@ func (s *Store) MarkRead(ctx context.Context, chatID string) error {
 		case !visible:
 			return model.ErrNotFound
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE wc_chats SET unread=0,read_ts=max(read_ts,last_ts) WHERE jid=?", jid)
+		// A later message can legitimately have the same second as the last
+		// read one. Keep the sequence watermark for revoke/expiry accounting.
+		_, err = tx.ExecContext(ctx, `
+			UPDATE wc_chats SET unread=0,read_ts=max(read_ts,last_ts),
+				read_seq=(SELECT coalesce(max(seq),0) FROM wc_messages)
+			WHERE jid=?
+		`, jid)
 		return err
 	})
 }

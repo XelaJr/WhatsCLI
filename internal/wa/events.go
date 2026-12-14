@@ -38,18 +38,21 @@ func (c *Client) onEvent(raw any) bool {
 	}
 	b := model.Batch{}
 	resolve := func(j types.JID) types.JID {
-		return c.book.resolve(c.ctx, &b, j, types.EmptyJID)
+		return c.resolve(&b, j, types.EmptyJID)
 	}
 	switch e := raw.(type) {
 	case *events.HistorySync:
 		return c.history(e.Data)
 	case *events.Message:
 		info := &e.Info
+		if n := e.Message.GetProtocolMessage().GetHistorySyncNotification(); n != nil {
+			return !info.IsFromMe || c.acceptHistory(info.ID, n)
+		}
 		alt := info.SenderAlt
 		if info.IsFromMe {
 			alt = info.RecipientAlt
 		}
-		chat := c.book.resolve(c.ctx, &b, info.Chat, alt)
+		chat := c.resolve(&b, info.Chat, alt)
 		c.project(&b, e, chat)
 	case *events.Receipt:
 		if id := resolve(e.Chat); !id.IsEmpty() {
@@ -74,13 +77,13 @@ func (c *Client) onEvent(raw any) bool {
 		if e.JID.Server == types.HiddenUserServer {
 			alt = parseAddress(e.Action.GetPnJID())
 		}
-		c.contact(&b, c.book.resolve(c.ctx, &b, e.JID, alt), label{name, 3})
+		c.contact(&b, c.resolve(&b, e.JID, alt), label{name, 3})
 	case *events.AppStateSyncComplete:
 		if e.Name == appstate.WAPatchCriticalUnblockLow {
 			return c.syncContacts(true)
 		}
 	case *events.PushName:
-		id := c.book.resolve(c.ctx, &b, e.JID, e.JIDAlt)
+		id := c.resolve(&b, e.JID, e.JIDAlt)
 		c.contact(&b, id, label{first(e.NewPushName), 1})
 	case *events.BusinessName:
 		c.contact(&b, resolve(e.JID), label{first(e.NewBusinessName), 1})
@@ -177,7 +180,7 @@ func (c *Client) syncContacts(apply bool) bool {
 			c.book.remember(normalized(j), l)
 			continue
 		}
-		c.contact(&b, c.book.resolve(c.ctx, &b, j, types.EmptyJID), l)
+		c.contact(&b, c.resolve(&b, j, types.EmptyJID), l)
 		if size(&b) >= batchSize && !c.flush(&b) {
 			return false
 		}

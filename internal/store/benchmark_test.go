@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -71,4 +72,29 @@ func BenchmarkInbox(b *testing.B) {
 			}
 		}
 	})
+}
+
+// Reopening exercises the real encrypted schema and cleanup indexes without
+// timing the OS keyring, transport startup or creating a new device.
+func BenchmarkReopen(b *testing.B) {
+	ctx := b.Context()
+	path := filepath.Join(b.TempDir(), "existing.db")
+	key := testKey()
+	s := openTest(b, path, key)
+	for i := 0; i < 5000; i += 500 {
+		apply(b, s, fixture(i, 500))
+	}
+	if err := s.Close(); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		s, err := Open(ctx, path, key)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := s.Close(); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

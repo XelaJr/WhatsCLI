@@ -66,10 +66,13 @@ func (s *Store) Reserve(ctx context.Context, key string, m model.Message) (model
 					return model.ErrConflict
 				}
 				reserved, err = lookupMessage(ctx, tx, jid, mid)
-				if errors.Is(err, model.ErrNotFound) || reserved.Kind == "deleted" || !reserved.FromMe {
+				if err != nil && !errors.Is(err, model.ErrNotFound) {
+					return err
+				}
+				if err != nil || reserved.Kind == "deleted" || !reserved.FromMe {
 					return model.ErrConflict
 				}
-				return err
+				return nil
 			case !errors.Is(err, sql.ErrNoRows):
 				return err
 			}
@@ -77,6 +80,20 @@ func (s *Store) Reserve(ctx context.Context, key string, m model.Message) (model
 				INSERT INTO wc_sends(key_hash,jid,mid,digest) VALUES(?,?,?,?)
 			`, hash[:], jid, m.ID, body); err != nil {
 				return err
+			}
+		}
+		// A revoke can arrive while a send is waiting for the writer lock.
+		// Check the target against the same snapshot used for dispatch.
+		if m.ReplyTo != "" {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `
+				SELECT EXISTS(SELECT 1 FROM wc_messages WHERE jid=? AND mid=? AND kind<>'deleted'
+				AND (expires=0 OR expires>unixepoch()))
+			`, jid, m.ReplyTo).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return model.ErrNotFound
 			}
 		}
 		m.Status = "pending"

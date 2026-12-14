@@ -71,17 +71,13 @@ func (s *Store) Close() error { return s.db.Close() }
 // Pre-create the file privately regardless of the user's umask. SQLite derives
 // the mode of its WAL and shared memory files from that of the main database.
 func prepareFiles(path string) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err == nil {
-		if file.Close() != nil {
-			return errOpen
-		}
-	} else if !errors.Is(err, os.ErrExist) {
-		return errOpen
-	}
+	missing := false
 	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 		info, err := os.Lstat(path + suffix)
-		if suffix != "" && errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) {
+			if suffix == "" {
+				missing = true
+			}
 			continue
 		}
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
@@ -90,6 +86,16 @@ func prepareFiles(path string) error {
 		stat, ok := info.Sys().(*syscall.Stat_t)
 		if !ok || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
 			return errPrivate
+		}
+		if missing {
+			// A partial restore is not a new account. Preserve its sidecars.
+			return errOpen
+		}
+	}
+	if missing {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if err != nil || file.Close() != nil {
+			return errOpen
 		}
 	}
 	return nil
@@ -113,8 +119,35 @@ func (c *connector) Close() error {
 	return nil
 }
 
+// SQLCipher's native logger writes directly to stderr on key mismatch,
+// before the driver can return an error. Configure it once on a blank in-memory
+// handle. No profile key or application data ever touches this connection.
+var quietCipher = sync.OnceValue(func() error {
+	conn, err := (&sqlite3.SQLiteDriver{}).Open(":memory:")
+	if err != nil {
+		return errCipher
+	}
+	defer conn.Close()
+	exec, ok := conn.(driver.ExecerContext)
+	if !ok {
+		return errCipher
+	}
+	if _, err := exec.ExecContext(context.Background(), "PRAGMA cipher_log_level=NONE", nil); err != nil {
+		return errCipher
+	}
+	// Fail before opening the user's profile if link flags accidentally
+	// substituted an unencrypted system SQLite library.
+	if version, ok := pragma(context.Background(), conn, "cipher_version"); !ok || !strings.HasPrefix(version, "4.") {
+		return errCipher
+	}
+	return nil
+})
+
 func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := quietCipher(); err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
@@ -155,10 +188,6 @@ func verifyConnection(ctx context.Context, conn driver.Conn) error {
 	if _, err := exec.ExecContext(ctx, "PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF", nil); err != nil {
 		return errCipher
 	}
-	q, ok := conn.(driver.QueryerContext)
-	if !ok {
-		return errCipher
-	}
 	for _, check := range []struct{ pragma, value string }{
 		{"cipher_status", "1"},
 		{"cipher_use_hmac", "1"},
@@ -169,17 +198,26 @@ func verifyConnection(ctx context.Context, conn driver.Conn) error {
 		{"trusted_schema", "0"},
 		{"synchronous", "2"},
 	} {
-		rows, err := q.QueryContext(ctx, "PRAGMA "+check.pragma, nil)
-		if err != nil {
-			return errCipher
-		}
-		var values [1]driver.Value
-		ok := len(rows.Columns()) == 1 && rows.Next(values[:]) == nil && fmt.Sprint(values[0]) == check.value
-		if rows.Close() != nil || !ok {
+		if value, ok := pragma(ctx, conn, check.pragma); !ok || value != check.value {
 			return fmt.Errorf("%w (%s)", errCipher, check.pragma)
 		}
 	}
 	return nil
+}
+
+// Names come only from the fixed connection checks above.
+func pragma(ctx context.Context, conn driver.Conn, name string) (string, bool) {
+	q, ok := conn.(driver.QueryerContext)
+	if !ok {
+		return "", false
+	}
+	rows, err := q.QueryContext(ctx, "PRAGMA "+name, nil)
+	if err != nil {
+		return "", false
+	}
+	var values [1]driver.Value
+	ok = len(rows.Columns()) == 1 && rows.Next(values[:]) == nil
+	return fmt.Sprint(values[0]), rows.Close() == nil && ok
 }
 
 // The default transaction mode is BEGIN IMMEDIATE. In WAL mode this serializes
@@ -227,9 +265,11 @@ func (s *Store) Clear(ctx context.Context) error {
 		_, err := tx.ExecContext(ctx, `
 			DELETE FROM wc_messages;
 			DELETE FROM wc_overrides;
+			DELETE FROM wc_expired;
 			DELETE FROM wc_chats;
 			DELETE FROM wc_aliases;
 			DELETE FROM wc_sends;
+			DELETE FROM sqlite_sequence WHERE name IN ('wc_messages','wc_chats');
 			INSERT INTO wc_search(wc_search) VALUES('rebuild');`)
 		return err
 	})

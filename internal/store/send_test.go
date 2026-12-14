@@ -121,3 +121,25 @@ func TestReservationAliasGuard(t *testing.T) {
 		t.Fatal(got, ok, err)
 	}
 }
+
+func TestReserveRevalidatesReplyAndTimer(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	msg := outbound("x", "respuesta")
+	msg.ReplyTo = "prev"
+	apply(t, s, model.Batch{Messages: []model.Message{inbound(otherID, "prev", "otro chat", 10)}})
+	if _, ok, err := s.Reserve(ctx, "op", msg); ok || !errors.Is(err, model.ErrNotFound) {
+		t.Fatal("cross-chat quote", err)
+	}
+	timer := uint32(3600)
+	apply(t, s, model.Batch{Chats: []model.Chat{{ID: directID, Expiration: &timer, TimerVersion: msg.Timestamp}}, Messages: []model.Message{inbound(directID, "prev", "destino", 10)}})
+	got, ok, err := s.Reserve(ctx, "op", msg)
+	if err != nil || !ok || got.ExpiresAt != msg.Timestamp+3600 {
+		t.Fatal(got, ok, err)
+	}
+	apply(t, s, model.Batch{Messages: []model.Message{{ChatID: directID, ID: "prev", Kind: "deleted", Timestamp: 20}}})
+	msg.ID = "y"
+	if _, ok, err := s.Reserve(ctx, "fresh", msg); ok || !errors.Is(err, model.ErrNotFound) {
+		t.Fatal("quoted revoked message", err)
+	}
+}

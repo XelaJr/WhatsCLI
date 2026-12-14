@@ -51,8 +51,9 @@ func fixture(t testing.TB) (*Client, *capture) {
 	ctx, cancel := context.WithCancel(t.Context())
 	c := &Client{
 		wa: whatsmeow.NewClient(device, nil), ctx: ctx, cancel: cancel,
-		api:  &syntheticAPI{},
-		sink: sink, outbound: make(chan struct{}, 1),
+		offlineDone: true,
+		api:         &syntheticAPI{},
+		sink:        sink, outbound: make(chan struct{}, 1),
 	}
 	c.state.Store(&model.Status{State: "online", Linked: true, Online: true})
 	// Connected events must not start a network fetch.

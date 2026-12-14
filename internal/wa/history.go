@@ -22,13 +22,13 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 		return c.ctx.Err() == nil && (size(&b) < batchSize || c.flush(&b))
 	}
 	for _, pair := range h.GetPhoneNumberToLidMappings() {
-		c.book.resolve(c.ctx, &b, parseAddress(pair.GetLidJID()), parseAddress(pair.GetPnJID()))
+		c.resolve(&b, parseAddress(pair.GetLidJID()), parseAddress(pair.GetPnJID()))
 		if !checkpoint() {
 			return false
 		}
 	}
 	for _, entry := range h.GetInlineContacts() {
-		id := c.book.resolve(c.ctx, &b, parseAddress(entry.GetLidJID()), parseAddress(entry.GetPnJID()))
+		id := c.resolve(&b, parseAddress(entry.GetLidJID()), parseAddress(entry.GetPnJID()))
 		if id.IsEmpty() {
 			id = normalized(parseAddress(entry.GetPnJID()))
 		}
@@ -38,7 +38,7 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 		}
 	}
 	for _, push := range h.GetPushnames() {
-		id := c.book.resolve(c.ctx, &b, parseAddress(push.GetID()), types.EmptyJID)
+		id := c.resolve(&b, parseAddress(push.GetID()), types.EmptyJID)
 		c.contact(&b, id, label{first(push.GetPushname()), 1})
 		if !checkpoint() {
 			return false
@@ -56,7 +56,7 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 			if id.Server == types.HiddenUserServer {
 				alt = parseAddress(conversation.GetPnJID())
 			}
-			chat := c.book.resolve(c.ctx, &b, id, alt)
+			chat := c.resolve(&b, id, alt)
 			limited := conversation.GetLimitSharing() || conversation.GetAcp2Setting().GetEnabled() || conversation.GetAcp2HistoryWithheld()
 			if conversation.GetLocked() || limited {
 				if conversation.GetLocked() {
@@ -100,9 +100,8 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 	}
 	switch h.GetSyncType() {
 	case waHistorySync.HistorySync_INITIAL_BOOTSTRAP, waHistorySync.HistorySync_RECENT, waHistorySync.HistorySync_FULL:
-		if len(h.GetConversations()) > 0 || h.GetProgress() == 100 {
-			c.synced()
-		}
+		// A newly created account can have an empty history.
+		c.update(func(*model.Status) { c.bootstrapDone = true })
 	}
 	return true
 }

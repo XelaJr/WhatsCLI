@@ -42,6 +42,9 @@ func (w *writer) mergeAliases(aliases map[string]string) error {
 		if err := w.mergeChat(old, target); err != nil {
 			return err
 		}
+		if err := w.moveExpiries(old, target); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -68,8 +71,8 @@ func (w *writer) moveOverrides(old, target string) error {
 
 func (w *writer) mergeChat(old, target string) error {
 	result, err := w.tx.ExecContext(w.ctx, `
-		INSERT INTO wc_chats(jid,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,clear_ts,unread,timer,timer_version)
-		SELECT ?,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,clear_ts,unread,timer,timer_version
+		INSERT INTO wc_chats(jid,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,read_seq,history_ts,clear_ts,unread,timer,timer_version)
+		SELECT ?,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,read_seq,history_ts,clear_ts,unread,timer,timer_version
 		FROM wc_chats WHERE jid=?
 		ON CONFLICT(jid) DO UPDATE SET
 			name=CASE WHEN name='' OR excluded.name_rank>name_rank THEN excluded.name ELSE name END,
@@ -80,6 +83,8 @@ func (w *writer) mergeChat(old, target string) error {
 			locked=locked|excluded.locked,
 			last_ts=max(last_ts,excluded.last_ts),
 			read_ts=max(read_ts,excluded.read_ts),
+			read_seq=max(read_seq,excluded.read_seq),
+			history_ts=max(history_ts,excluded.history_ts),
 			clear_ts=max(clear_ts,excluded.clear_ts),
 			unread=max(unread,excluded.unread),
 			timer=CASE WHEN timer IS NULL OR (excluded.timer IS NOT NULL AND excluded.timer_version>timer_version)
@@ -130,4 +135,18 @@ func (w *writer) mergeChat(old, target string) error {
 		return w.clearBefore(target, before)
 	}
 	return nil
+}
+
+func (w *writer) moveExpiries(old, target string) error {
+	_, err := w.tx.ExecContext(w.ctx, `
+		UPDATE OR IGNORE wc_expired SET jid=CASE WHEN jid=?1 THEN ?2 ELSE jid END,
+			author=CASE WHEN author='peer:'||?1 THEN 'peer:'||?2 ELSE author END
+		WHERE jid=?1 OR author='peer:'||?1;
+		DELETE FROM wc_expired WHERE jid=?1 OR author='peer:'||?1;
+		DELETE FROM wc_messages WHERE seq IN (
+			SELECT m.seq FROM wc_expired e JOIN wc_messages m USING(jid,mid,author)
+			WHERE e.jid=?1 OR e.author='peer:'||?1
+		);
+	`, old, target, old, target)
+	return err
 }

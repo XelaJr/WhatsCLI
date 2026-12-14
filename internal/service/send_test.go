@@ -74,7 +74,7 @@ func TestSendDeduplication(t *testing.T) {
 			db := &testIndex{ttl: 60}
 			s := New(db)
 			tx := &testTransport{result: tc.err}
-			s.Attach(tx, model.Status{Linked: true, Online: true, State: "online"})
+			s.Attach(tx, model.Status{Linked: true, Online: true, Synced: true, State: "online"})
 			req := model.SendRequest{ChatID: chatID, Text: "Buenos días", Key: "abc"}
 			first, err := s.Send(t.Context(), req)
 			if !errors.Is(err, tc.result) || db.m.Status != tc.status || first.ExpiresAt == 0 {
@@ -87,8 +87,11 @@ func TestSendDeduplication(t *testing.T) {
 					if tc.err == nil && (err != nil || first != got) {
 						t.Error("wrong repeated result", err)
 					}
-					if tc.err != nil && !errors.Is(err, model.ErrUnknown) {
+					if tc.status == "unknown" && !errors.Is(err, model.ErrUnknown) {
 						t.Error("uncertain send acknowledged", err)
+					}
+					if tc.status == "failed" && !errors.Is(err, model.ErrRejected) {
+						t.Error("failed send acknowledged", err)
 					}
 				})
 			}
@@ -148,5 +151,48 @@ func TestRevocationAndSubscription(t *testing.T) {
 	}
 	cancel()
 	for range sub {
+	}
+}
+
+type revokingIndex struct {
+	Index
+	s *Service
+}
+
+func (d *revokingIndex) Chats(ctx context.Context, q model.ChatQuery) (model.Chats, error) {
+	d.s.SetStatus(model.Status{State: "logged_out"})
+	return model.Chats{Items: []model.Chat{{Name: "private"}}}, nil
+}
+
+func TestRevocationDuringRead(t *testing.T) {
+	db := &revokingIndex{}
+	s := New(db)
+	db.s = s
+	s.SetStatus(model.Status{Linked: true})
+	out, err := s.Chats(t.Context(), model.ChatQuery{})
+	if !errors.Is(err, model.ErrUnlinked) || len(out.Items) != 0 {
+		t.Fatal("data returned after revocation")
+	}
+}
+
+func TestWaitForPendingChanges(t *testing.T) {
+	db := &testIndex{}
+	s := New(db)
+	tx := &testTransport{}
+	s.Attach(tx, model.Status{Linked: true, Online: true, State: "online"})
+	if _, err := s.Send(t.Context(), model.SendRequest{ChatID: chatID, Text: "hola", Key: "id"}); !errors.Is(err, model.ErrSyncing) || tx.calls.Load() != 0 || db.m.ID != "" {
+		t.Fatal("reserved before sync", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- WaitReady(ctx, s, true) }()
+	s.SetStatus(model.Status{Linked: true, Online: true, Synced: true, State: "online"})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	s.SetStatus(model.Status{Linked: true, State: "offline"})
+	if err := WaitReady(ctx, s, true); !errors.Is(err, model.ErrOffline) {
+		t.Fatal(err)
 	}
 }

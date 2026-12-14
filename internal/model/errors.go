@@ -9,8 +9,8 @@ import (
 // serialize error strings that might contain a session key or a message body.
 var codes = map[string]error{
 	"invalid_input": ErrInvalid, "not_found": ErrNotFound,
-	"conflict": ErrConflict, "offline": ErrOffline, "unlinked": ErrUnlinked,
-	"locked": ErrLocked, "send_unknown": ErrUnknown, "forbidden": ErrForbidden,
+	"conflict": ErrConflict, "offline": ErrOffline, "syncing": ErrSyncing, "unlinked": ErrUnlinked,
+	"locked": ErrLocked, "send_unknown": ErrUnknown, "rejected": ErrRejected, "forbidden": ErrForbidden,
 	"canceled": context.Canceled, "timeout": context.DeadlineExceeded,
 }
 
