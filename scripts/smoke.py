@@ -4,8 +4,10 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import secrets
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -110,7 +112,33 @@ def mcp(base, writable):
         assert not p.stderr.read()
 
 
+def blocked_keyring():
+    if not sys.platform.startswith("linux"):
+        return
+    with tempfile.TemporaryDirectory(prefix="wc-", dir="/tmp") as directory:
+        # A private, silent D-Bus endpoint simulates an unanswered desktop
+        # dialog. Never talk to the user's real keyring during the test.
+        path = Path(directory)
+        metadata = path / "vault"
+        marker = "keyring-v1:" + secrets.token_hex(16)
+        metadata.write_text(marker)
+        metadata.chmod(0o600)
+        endpoint = str(path / "bus")
+        env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=" + endpoint)
+        with socket.socket(socket.AF_UNIX) as bus:
+            bus.bind(endpoint)
+            bus.listen(1)
+            p = subprocess.run(
+                [BINARY, "--data-dir", directory, "status", "--timeout", "250ms", "--json"],
+                capture_output=True, timeout=3, env=env,
+            )
+            assert p.returncode == 4 and not p.stderr
+            assert json.loads(p.stdout)["error"]["code"] == "timeout"
+            assert metadata.read_text() == marker and not (path / "session.db").exists()
+
+
 def main():
+    blocked_keyring()
     with tempfile.TemporaryDirectory(prefix="wc-", dir="/tmp") as directory:
         os.environ["WHATSCLI_HOME"] = directory
         base = [BINARY, "--demo", "--data-dir", directory]

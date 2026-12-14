@@ -124,7 +124,7 @@ func (s *Session) open(ctx context.Context, o Options) error {
 		path = filepath.Join(s.tmp, "demo.db")
 		rand.Read(key[:])
 	} else {
-		key, err = p.Unlock(o.Keys, o.AllowPair)
+		key, err = p.Unlock(ctx, o.Keys, o.AllowPair)
 		if err != nil {
 			return err
 		}

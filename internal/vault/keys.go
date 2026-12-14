@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -131,9 +132,48 @@ func createRingKey(id string) ([32]byte, error) {
 	return key, nil
 }
 
+// Desktop keyring APIs can wait indefinitely for an unlock dialog. The CLI
+// must still honor its deadline and release the profile lock on Ctrl+C.
+// Only the caller ever writes profile files. A late creation can delete its
+// own random, unpublished key, but must never touch a pre-existing one.
+func requestRingKey(ctx context.Context, id string, create bool) ([32]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return [32]byte{}, err
+	}
+	type result struct {
+		key [32]byte
+		err error
+	}
+	ready := make(chan result)
+	go func() {
+		get := ringKey
+		if create {
+			get = createRingKey
+		}
+		key, err := get(id)
+		defer clear(key[:])
+		select {
+		case ready <- result{key, err}:
+		case <-ctx.Done():
+			if create && err == nil {
+				_ = keyring.Delete(service, id)
+			}
+		}
+	}()
+	select {
+	case r := <-ready:
+		return r.key, r.err
+	case <-ctx.Done():
+		return [32]byte{}, ctx.Err()
+	}
+}
+
 // Unlock generates a key only when the profile is genuinely new. Losing
 // access to a pre-existing keyring must never silently reinitialize it.
-func (p *Profile) Unlock(opts Keys, create bool) ([32]byte, error) {
+func (p *Profile) Unlock(ctx context.Context, opts Keys, create bool) ([32]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return [32]byte{}, err
+	}
 	mode, id, err := p.metadata()
 	if err == nil {
 		if mode == passwordMode {
@@ -142,7 +182,7 @@ func (p *Profile) Unlock(opts Keys, create bool) ([32]byte, error) {
 		if opts.UsePassword {
 			return [32]byte{}, ErrMode
 		}
-		return ringKey(id)
+		return requestRingKey(ctx, id, false)
 	}
 	if !errors.Is(err, ErrEmpty) || !create {
 		return [32]byte{}, err
@@ -153,7 +193,10 @@ func (p *Profile) Unlock(opts Keys, create bool) ([32]byte, error) {
 	mode = ringMode
 	var key [32]byte
 	if !opts.UsePassword {
-		key, err = createRingKey(id)
+		key, err = requestRingKey(ctx, id, true)
+		if err != nil && ctx.Err() != nil {
+			return [32]byte{}, ctx.Err()
+		}
 		if err != nil && opts.Prompt == nil {
 			return [32]byte{}, ErrKeyring
 		}
