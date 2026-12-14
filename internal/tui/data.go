@@ -1,0 +1,355 @@
+package tui
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/skip2/go-qrcode"
+)
+
+type fields uint8
+
+const (
+	connection fields = 1 << iota
+	contacts
+	messages
+	all = connection | contacts | messages
+)
+
+type snapshot struct {
+	fields                       fields
+	generation                   uint64
+	status                       model.Status
+	chatQueries                  [2]model.ChatQuery
+	query                        model.MessageQuery
+	chats                        [2]model.Chats
+	page                         model.Messages
+	statusErr, chatsErr, pageErr error
+}
+
+func (a *app) chatQueries() (q [2]model.ChatQuery) {
+	for i, filter := range []string{"direct", "group"} {
+		q[i] = model.ChatQuery{
+			Query: strings.TrimSpace(a.search.value), Filter: filter,
+			Limit: 100, Cursor: a.chats[i].current(),
+		}
+	}
+	return
+}
+
+func (a *app) messageQuery() model.MessageQuery {
+	return model.MessageQuery{
+		ChatID: a.selected.ID, Query: strings.TrimSpace(a.history.search.value),
+		Limit: 100, Cursor: a.history.current(),
+	}
+}
+
+// At most one read is in flight. New selections and notifications coalesce
+// into a fresh request, and the UI checks the entire query before applying a
+// response, including the recipient and cursor.
+func (a *app) fetch() {
+	s := snapshot{fields: a.want, chatQueries: a.chatQueries(), query: a.messageQuery(), generation: a.generation}
+	a.want, a.reading = 0, true
+	if a.opts.LoginOnly || a.obscured() {
+		s.fields = connection
+	}
+	a.wg.Go(func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 6*time.Second)
+		defer cancel()
+		s.status, s.statusErr = a.api.Status(ctx)
+		if s.statusErr == nil && (s.status.Linked || s.status.Demo) && s.status.State != "logged_out" {
+			if s.fields&contacts != 0 {
+				for i, q := range s.chatQueries {
+					s.chats[i], s.chatsErr = a.api.Chats(ctx, q)
+					if s.chatsErr != nil {
+						break
+					}
+				}
+			}
+			if s.fields&messages != 0 && s.query.ChatID != "" {
+				s.page, s.pageErr = a.api.Messages(ctx, s.query)
+			}
+		}
+		select {
+		case a.reads <- s:
+		case <-a.ctx.Done():
+		}
+	})
+}
+
+func (a *app) apply(s snapshot) {
+	if s.generation != a.generation {
+		return
+	}
+	if s.statusErr != nil {
+		a.status = model.Status{State: "error", Detail: "No se pudo consultar la sesión. Pulsa Ctrl+L para reintentar."}
+		a.qr, a.loginDone, a.loginTimeout = nil, nil, nil
+		a.revalidating = false
+		return
+	}
+	if s.status.State != "pairing" || s.status.Linked {
+		s.status.QR = ""
+	}
+	if a.status.QR != s.status.QR || s.status.Linked {
+		a.qr = nil
+		if !s.status.Linked && s.status.QR != "" && len(s.status.QR) < 4096 {
+			if q, err := qrcode.New(s.status.QR, qrcode.Low); err == nil {
+				a.qr = q.Bitmap()
+			}
+		}
+	}
+	a.status = s.status
+	if a.opts.LoginOnly {
+		a.revalidating = false
+		if !s.status.Online {
+			a.loginDone, a.loginTimeout = nil, nil
+		} else {
+			if a.loginTimeout == nil {
+				a.loginTimeout = time.After(25 * time.Second)
+			}
+			if s.status.Synced && a.loginDone == nil {
+				a.loginDone = time.After(2500 * time.Millisecond)
+			}
+		}
+		return
+	}
+	if !a.interactive() {
+		a.chatView, a.help, a.paste = chatView{}, false, nil
+		a.notice, a.expiryAt = "", nil
+		a.revalidating = false
+		return
+	}
+	if a.obscured() {
+		return
+	}
+	if a.revalidating {
+		if s.chatsErr != nil || (s.pageErr != nil && !errors.Is(s.pageErr, model.ErrLocked) && !errors.Is(s.pageErr, model.ErrNotFound)) {
+			a.notify("No se pudo actualizar. Ctrl+L para reintentar.")
+			return
+		}
+		a.revalidating = false
+	}
+	if s.fields&contacts != 0 && s.chatQueries == a.chatQueries() {
+		if s.chatsErr != nil {
+			a.notify(queryError(s.chatsErr))
+		} else {
+			a.setChats(s.chats)
+		}
+	}
+	if s.fields&messages != 0 && s.query.ChatID != "" && s.query == a.messageQuery() {
+		if s.pageErr == nil {
+			a.history.set(s.page)
+			a.expiryAt = expiration(s.page.Items)
+			return
+		}
+		a.notify(queryError(s.pageErr))
+		a.history.loading = false
+		if errors.Is(s.pageErr, model.ErrLocked) || errors.Is(s.pageErr, model.ErrNotFound) {
+			delete(a.drafts, a.selected.ID)
+			a.history, a.selected, a.focus = timeline{}, model.Chat{}, list
+		}
+	}
+}
+
+func expiration(items []model.Message) <-chan time.Time {
+	var soonest int64
+	now := time.Now()
+	for _, m := range items {
+		if t := m.ExpiresAt; t > now.Unix() && (soonest == 0 || t < soonest) {
+			soonest = t
+		}
+	}
+	if soonest > 0 {
+		return time.After(time.Unix(soonest, 0).Sub(now))
+	}
+	return nil
+}
+
+func queryError(err error) string {
+	switch {
+	case errors.Is(err, model.ErrInvalid):
+		return "Revisa la búsqueda. Usa un máximo de 16 palabras y 256 bytes."
+	case errors.Is(err, model.ErrLocked):
+		return "Este chat está bloqueado."
+	case errors.Is(err, model.ErrNotFound):
+		return "El chat o mensaje ya no está disponible."
+	default:
+		return "No se pudo leer el historial. Pulsa Ctrl+L para reintentar."
+	}
+}
+
+func (a *app) setChats(chats [2]model.Chats) {
+	for i, page := range chats {
+		a.chats[i].items, a.chats[i].next = page.Items, page.Next
+	}
+	// A new message may reorder either list or move a conversation off the
+	// current page. Never change a draft's recipient due to a refresh.
+	if a.selected.ID != "" {
+		if i := a.index(); i >= 0 {
+			a.selected = a.chats[a.group].items[i]
+		}
+		return
+	}
+	if len(a.chats[a.group].items) == 0 {
+		a.group = 1 - a.group
+	}
+	items := a.chats[a.group].items
+	if len(items) == 0 {
+		a.openWhenLoaded = false
+		return
+	}
+	i := 0
+	if a.selectLast {
+		i = len(items) - 1
+	}
+	a.selectLast = false
+	a.choose(a.group, i)
+	if a.openWhenLoaded {
+		a.open()
+	}
+}
+
+func (a *app) markVisible() {
+	if a.opts.ReadOnly || !a.interactive() || !a.visible() || a.focus != composer || a.marking != "" || a.markFailed == a.selected.ID ||
+		a.layout.tooSmall || a.selected.ID == "" || a.selected.Unread < 1 ||
+		a.history.loading || a.history.search.value != "" || a.history.scroll > 0 ||
+		a.history.current() != "" || len(a.history.items) == 0 {
+		return
+	}
+	chat := a.selected
+	a.marking = chat.ID
+	a.wg.Go(func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+		defer cancel()
+		a.marks <- markResult{chat, a.api.MarkRead(ctx, chat.ID)}
+	})
+}
+
+type markResult struct {
+	chat model.Chat
+	err  error
+}
+
+func (a *app) marked(r markResult) {
+	a.marking = ""
+	if r.chat.ID != a.selected.ID || r.chat.Timestamp != a.selected.Timestamp {
+		return
+	}
+	if r.err != nil {
+		a.notify("No se pudo actualizar el contador local de mensajes.")
+		a.markFailed = r.chat.ID
+		return
+	}
+	a.selected.Unread = 0
+	if i := a.index(); i >= 0 {
+		a.chats[a.group].items[i].Unread = 0
+	}
+}
+
+type composition struct {
+	editor
+	replyTo, preview, key, issue string
+	replyExpiry                  int64
+}
+
+type draft struct {
+	composition
+	pending bool
+	unsent  []composition
+}
+
+func (a *app) draft() *draft {
+	if a.drafts == nil {
+		a.drafts = make(map[string]*draft)
+	}
+	d := a.drafts[a.selected.ID]
+	if d == nil {
+		d = &draft{}
+		a.drafts[a.selected.ID] = d
+	}
+	return d
+}
+
+func (d *draft) recover() {
+	if len(d.unsent) == 0 {
+		return
+	}
+	if d.value != "" || d.replyTo != "" {
+		d.unsent = append(d.unsent, d.composition)
+	}
+	d.composition, d.unsent = d.unsent[0], d.unsent[1:]
+}
+
+type sendResult struct {
+	chatID  string
+	draft   *draft
+	content composition
+	err     error
+}
+
+func (a *app) send() {
+	if a.opts.ReadOnly || !a.visible() || a.focus != composer || a.selected.ID == "" || !a.interactive() || a.layout.tooSmall {
+		return
+	}
+	d := a.draft()
+	if strings.TrimSpace(d.value) == "" {
+		return
+	}
+	if !a.status.Online && !a.status.Demo {
+		a.notify("Sin conexión. Conservamos tu borrador en esta ventana.")
+		return
+	}
+	if d.pending {
+		a.notify("Espera a que termine el envío anterior.")
+		return
+	}
+	if d.key == "" {
+		var nonce [16]byte
+		rand.Read(nonce[:])
+		d.key = "tui-" + hex.EncodeToString(nonce[:])
+	}
+	r := sendResult{chatID: a.selected.ID, draft: d, content: d.composition}
+	req := model.SendRequest{ChatID: r.chatID, Text: d.value, Key: d.key, ReplyTo: d.replyTo}
+	d.pending, d.composition = true, composition{}
+	a.wg.Go(func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
+		defer cancel()
+		_, r.err = a.api.Send(ctx, req)
+		select {
+		case a.sends <- r:
+		case <-a.ctx.Done():
+		}
+	})
+}
+
+// Retain the original key on ambiguous errors. A retry of unmodified text is
+// the same operation. Never overwrite what was typed during the network call.
+func (a *app) sent(r sendResult) {
+	d := a.drafts[r.chatID]
+	if d == nil || d != r.draft {
+		return
+	}
+	d.pending = false
+	if r.err != nil {
+		r.content.issue = "Sin confirmar. Comprueba el chat antes de reenviar."
+		switch {
+		case errors.Is(r.err, model.ErrOffline), errors.Is(r.err, model.ErrUnlinked):
+			r.content.issue = "Sin conexión. Mensaje sin enviar."
+		case errors.Is(r.err, model.ErrInvalid), errors.Is(r.err, model.ErrNotFound), errors.Is(r.err, model.ErrLocked):
+			r.content.issue = "No se puede enviar. Revisa el texto y el destinatario."
+		}
+		if d.value == "" && d.replyTo == "" {
+			d.composition = r.content
+		} else {
+			d.unsent = append(d.unsent, r.content)
+		}
+	} else if a.selected.ID == r.chatID && a.focus == composer {
+		a.newest()
+	}
+	a.want |= all
+}

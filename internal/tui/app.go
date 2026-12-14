@@ -1,0 +1,245 @@
+// Package tui provides the full-screen WhatsCLI client. Its event loop owns
+// all presentation state. Reads, writes and local read marks never block input.
+package tui
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/gdamore/tcell/v2"
+)
+
+type Options struct {
+	LoginOnly bool
+	ReadOnly  bool
+	Version   string
+}
+
+// Run uses the terminal's alternate screen. The QR, drafts and chat contents
+// are never sent to stdout, the terminal title, the clipboard or a log.
+func Run(ctx context.Context, api model.API, opts Options) error {
+	screen, err := tcell.NewScreen()
+	if err != nil {
+		return errors.New("no se pudo abrir la terminal interactiva")
+	}
+	if err = screen.Init(); err != nil {
+		return errors.New("no se pudo iniciar la terminal interactiva")
+	}
+	defer screen.Fini()
+	screen.EnablePaste()
+	screen.EnableMouse(tcell.MouseButtonEvents)
+	screen.EnableFocus()
+	screen.SetCursorStyle(tcell.CursorStyleSteadyBar)
+	return newApp(screen, api, opts).run(ctx)
+}
+
+type focus int
+
+const (
+	list focus = iota
+	composer
+	findChat
+	findText
+	selectReply
+)
+
+type cursor struct {
+	trail []string
+	next  string
+}
+
+func (c cursor) current() string {
+	if len(c.trail) > 0 {
+		return c.trail[len(c.trail)-1]
+	}
+	return ""
+}
+
+func (c *cursor) page(older bool) bool {
+	if older && c.next != "" {
+		c.trail = append(c.trail, c.next)
+	} else if !older && len(c.trail) > 0 {
+		c.trail = c.trail[:len(c.trail)-1]
+	} else {
+		return false
+	}
+	c.next = ""
+	return true
+}
+
+type chatPage struct {
+	cursor
+	items []model.Chat
+	top   int
+}
+
+// chatView is discarded in its entirety on logout or revocation before the
+// application can show the pairing screen for a different account.
+type chatView struct {
+	focus          focus
+	chats          [2]chatPage
+	search         editor
+	selected       model.Chat
+	group          int
+	selectLast     bool
+	openWhenLoaded bool
+	history        timeline
+	drafts         map[string]*draft
+}
+
+type app struct {
+	chatView
+	opts                        Options
+	p                           *painter
+	api                         model.API
+	status                      model.Status
+	qr                          [][]bool
+	hidden, blurred, help, sync bool
+	revalidating                bool
+	generation                  uint64
+	helpTop                     int
+	layout                      layout
+	paste                       *paste
+	notice                      string
+
+	noticeUntil, refreshAt, searchAt, expiryAt <-chan time.Time
+	loginDone, loginTimeout                    <-chan time.Time
+
+	ctx        context.Context
+	wg         sync.WaitGroup
+	want       fields
+	reading    bool
+	reads      chan snapshot
+	sends      chan sendResult
+	marks      chan markResult
+	marking    string
+	markFailed string
+}
+
+func newApp(screen tcell.Screen, api model.API, opts Options) *app {
+	return &app{
+		p: newPainter(screen), api: api, opts: opts,
+		status: model.Status{State: "connecting"},
+		reads:  make(chan snapshot, 1), sends: make(chan sendResult, 1),
+		marks: make(chan markResult, 1), want: all,
+	}
+}
+
+func (a *app) interactive() bool {
+	return !a.opts.LoginOnly && (a.status.Linked || a.status.Demo) && a.status.State != "logged_out"
+}
+
+func (a *app) obscured() bool { return a.hidden || a.blurred || a.help }
+
+func (a *app) visible() bool { return !a.obscured() && !a.revalidating }
+
+// A chat could be locked or deleted while the terminal was hidden. Keep a
+// privacy curtain until a fresh snapshot is available, even if a previous
+// read was still in flight when the user came back.
+func (a *app) reveal() {
+	if !a.obscured() {
+		a.generation++
+		a.revalidating = true
+		a.want = all
+	}
+}
+
+func (a *app) notify(text string) {
+	a.notice = text
+	a.noticeUntil = time.After(5 * time.Second)
+}
+
+func (a *app) onExit() error {
+	if a.opts.LoginOnly && !a.status.Online {
+		if a.status.State == "error" || a.status.State == "logged_out" {
+			return model.ErrUnlinked
+		}
+		return context.Canceled
+	}
+	return nil
+}
+
+func (a *app) run(parent context.Context) error {
+	ctx, cancel := context.WithCancel(parent)
+	a.ctx = ctx
+	defer a.wg.Wait()
+	defer cancel()
+
+	events := make(chan tcell.Event, 128)
+	a.wg.Go(func() { a.p.screen.ChannelEvents(events, ctx.Done()) })
+	changes := a.api.Subscribe(ctx)
+	draw := true
+	for {
+		if a.want != 0 && !a.reading {
+			a.fetch()
+		}
+		if draw {
+			a.draw()
+			a.markVisible()
+			draw = false
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev, ok := <-events:
+			if !ok {
+				return a.onExit()
+			}
+			// A bracketed paste or a repeated arrow key may deliver hundreds of
+			// events. Apply the whole available batch before the next redraw.
+			for n := len(events); ; n-- {
+				if a.event(ev) {
+					return a.onExit()
+				}
+				if n == 0 {
+					break
+				}
+				ev = <-events
+			}
+			draw = a.paste == nil || !a.visible()
+		case _, ok := <-changes:
+			if !ok {
+				a.hidden = true
+				a.draw()
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return model.ErrOffline
+			}
+			if a.refreshAt == nil {
+				a.refreshAt = time.After(40 * time.Millisecond)
+			}
+		case <-a.refreshAt:
+			a.refreshAt = nil
+			a.want |= all
+		case <-a.searchAt:
+			a.searchAt = nil
+			a.want |= all
+		case s := <-a.reads:
+			a.reading = false
+			a.apply(s)
+			draw = true
+		case result := <-a.sends:
+			a.sent(result)
+			draw = true
+		case result := <-a.marks:
+			a.marked(result)
+			draw = true
+		case <-a.noticeUntil:
+			a.notice, a.noticeUntil = "", nil
+			draw = true
+		case <-a.expiryAt:
+			a.expiryAt = nil
+			a.history.invalidate()
+			a.want |= all
+			draw = true
+		case <-a.loginDone:
+			return nil
+		case <-a.loginTimeout:
+			return nil
+		}
+	}
+}
