@@ -60,10 +60,16 @@ try {
     if (-not (Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue)) {
         throw 'Instala Go 1.27.5 para Windows x64.'
     }
-    $localGcc = Join-Path $root '.tools\msys64\ucrt64\bin'
-    if (Test-Path -LiteralPath "$localGcc\gcc.exe") { $env:Path = "$localGcc;$env:Path" }
-    if (-not (Get-Command gcc.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-        $env:Path += ';C:\msys64\ucrt64\bin'
+    $toolDirs = @(
+        (Join-Path $root '.tools\ucrt64\bin'),
+        (Join-Path $root '.tools\msys64\ucrt64\bin'),
+        'C:\msys64\ucrt64\bin'
+    )
+    foreach ($toolDir in $toolDirs) {
+        if (Test-Path -LiteralPath "$toolDir\gcc.exe") {
+            $env:Path = "$toolDir;$env:Path"
+            break
+        }
     }
     if (-not (Get-Command gcc.exe -CommandType Application -ErrorAction SilentlyContinue) -or
         (& gcc.exe -dumpmachine) -notmatch '^x86_64-w64-mingw32' -or
@@ -74,7 +80,7 @@ try {
     $env:GOARCH = 'amd64'
     $env:CC = 'gcc'
     $env:CGO_ENABLED = '1'
-    $env:CGO_LDFLAGS = '-static -lcrypto -lws2_32 -lgdi32 -lcrypt32 -lbcrypt'
+    $env:CGO_LDFLAGS = '-static -lcrypto -lws2_32 -lgdi32 -lcrypt32 -ladvapi32 -lbcrypt'
 
     if ($Action -eq 'check') {
         Invoke-Checked go.exe @('mod', 'verify')

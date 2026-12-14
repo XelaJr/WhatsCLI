@@ -2,12 +2,13 @@ package vault
 
 import (
 	"errors"
-	"github.com/zalando/go-keyring"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zalando/go-keyring"
 )
 
 func TestWindowsProfileLocation(t *testing.T) {

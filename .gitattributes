@@ -1,0 +1,5 @@
+# Keep module checks and embedded SQL stable with Git for Windows.
+go.mod text eol=lf
+go.sum text eol=lf
+*.go text eol=lf
+*.sql text eol=lf
