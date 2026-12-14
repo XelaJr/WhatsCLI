@@ -1,0 +1,114 @@
+// Package demo exercises the real UI, encrypted store and agent interfaces
+// with fictional conversations. It never constructs a WhatsApp connection.
+package demo
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/XelaJr/WhatsCLI/internal/model"
+)
+
+type Transport struct{}
+
+func (Transport) NewMessageID() string {
+	var id [10]byte
+	rand.Read(id[:])
+	return "demo-" + hex.EncodeToString(id[:])
+}
+
+func (Transport) Send(ctx context.Context, _ model.Message, _ *model.Message, _ uint32) (int64, error) {
+	return time.Now().Unix(), ctx.Err()
+}
+
+func Status() model.Status {
+	return model.Status{State: "online", Linked: true, Online: true, Synced: true, Demo: true}
+}
+
+type thread struct {
+	name   string
+	last   time.Duration
+	unread int
+	lines  []string
+}
+
+const PrimaryChat = "12025550101@s.whatsapp.net"
+
+func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
+	const minute = time.Minute
+	const hour = time.Hour
+	chats := []thread{
+		{"Clara Vidal", minute, 2, []string{
+			"¿Sigues con ganas de ir al faro el sábado?",
+			">Sí, he mirado la ruta esta mañana.",
+			">Son 9 km desde la estación, casi todo al lado del mar.",
+			"Perfecto, así dejamos el coche en casa.",
+			"¿A qué hora sale el tren?",
+			">Hay uno a las 8:42 y otro a las 9:15.",
+			"El primero. Luego se llena el paseo.",
+			">Hecho. ¿Llevo algo para comer?",
+			"Yo me encargo de los bocatas.",
+			">Entonces llevo café y fruta.",
+			"Y la cámara, que el sábado dan sol ☀️",
+			"¿Quedamos a las 8:30 debajo del reloj?",
+		}},
+		{"Diego Soto", 18 * minute, 0, []string{"¿Tienes el libro que te dejé? ", ">Sí, te lo llevo el jueves.", "Genial, gracias."}},
+		{"Inés Martín", 43 * minute, 1, []string{">¿Llegaste bien?", "¡Sí! Acabo de entrar en casa."}},
+		{"Leo", 2 * hour, 0, []string{"¿Te apuntas a correr mañana?", ">Esta vez paso, tengo fisio."}},
+		{"Marta Gil", 4 * hour, 0, []string{">¿Qué tal ha salido?", "[Foto] El primer pan de la temporada"}},
+		{"Nico Ramos", 8 * hour, 0, []string{"Ya tengo las entradas.", ">Te debo una."}},
+		{"Paula Costa", 25 * hour, 0, []string{"Te mando la receta esta noche."}},
+		{"Andrés Ruiz", 30 * hour, 0, []string{"[Audio] 0:27"}},
+		{"Lucía", 52 * hour, 0, []string{"Al final nos vemos el domingo."}},
+		{"Hugo Mora", 78 * hour, 0, []string{"¡Felicidades! 🎉", ">¡Muchas gracias!"}},
+	}
+	groups := []thread{
+		{"Club de montaña", 9 * minute, 3, []string{"El refugio abre en enero.", "Quedan seis plazas para la travesía.", "Llevo el mapa en papel.", "¿Quién se apunta?"}},
+		{"Cena del viernes", 35 * minute, 0, []string{"Reservado para ocho.", ">¿A las nueve?", "A las nueve y media."}},
+		{"Familia", hour, 1, []string{"[Foto] Ya han florecido los almendros"}},
+		{"La videoteca", 5 * hour, 0, []string{"Esta semana toca un clásico.", "Voto por cine de aventuras."}},
+		{"Huerto urbano", 27 * hour, 0, []string{"He dejado las llaves en la caja."}},
+		{"Vuelta en bici", 71 * hour, 0, []string{"Salimos del parque a las diez."}},
+	}
+	b := model.Batch{History: true}
+	for idx, thread := range append(chats, groups...) {
+		isGroup := idx >= len(chats)
+		id := fmt.Sprintf("120255501%02d@s.whatsapp.net", idx+1)
+		if isGroup {
+			id = fmt.Sprintf("120363000000000%03d@g.us", idx+1-len(chats))
+		}
+		last := now.Add(-thread.last)
+		b.Chats = append(b.Chats, model.Chat{ID: id, Name: thread.name, Group: isGroup, NamePriority: 2, Timestamp: last.Unix(), Unread: thread.unread})
+		for j, line := range thread.lines {
+			fromMe := strings.HasPrefix(line, ">")
+			content := strings.TrimPrefix(line, ">")
+			m := model.Message{
+				ID: fmt.Sprintf("demo-%02d-%02d", idx+1, j+1), ChatID: id,
+				Timestamp: last.Add(-time.Duration(len(thread.lines)-j-1) * 95 * time.Second).Unix(),
+				Kind:      "text", Text: content, FromMe: fromMe, Sender: thread.name, SenderID: id,
+			}
+			if strings.HasPrefix(content, "[Foto]") {
+				m.Kind = "image"
+			}
+			if strings.HasPrefix(content, "[Audio]") {
+				m.Kind = "audio"
+			}
+			if isGroup {
+				i := (j + idx) % len(chats)
+				m.Sender = chats[i].name
+				m.SenderID = fmt.Sprintf("120255501%02d@s.whatsapp.net", i+1)
+			}
+			if fromMe {
+				m.Sender = ""
+				m.SenderID = ""
+				m.Status = "read"
+			}
+			b.Messages = append(b.Messages, m)
+		}
+	}
+	return sink.Apply(ctx, b)
+}
