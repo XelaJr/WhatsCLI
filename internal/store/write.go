@@ -195,7 +195,7 @@ func (w *writer) metadata(c model.Chat, visible, history bool) error {
 			timer=CASE WHEN excluded.timer IS NOT NULL AND excluded.timer_version>=timer_version THEN excluded.timer ELSE timer END,
 			timer_version=CASE WHEN excluded.timer IS NOT NULL THEN max(timer_version,excluded.timer_version) ELSE timer_version END
 		WHERE locked=0
-	`, jid, c.Name, c.NamePriority, fold(c.Name), c.Group || strings.HasSuffix(jid, "@g.us"), visible,
+	`, jid, c.Name, c.NamePriority, model.FoldSearch(c.Name), c.Group || strings.HasSuffix(jid, "@g.us"), visible,
 		max(c.Timestamp, 0), max(c.Unread, 0), c.Expiration, c.TimerVersion, historyTS)
 	return err
 }

@@ -26,7 +26,7 @@ func (m *mockAPI) Chat(_ context.Context, id string) (model.Chat, error) {
 	if id != allowed {
 		return model.Chat{}, model.ErrNotFound
 	}
-	return model.Chat{ID: id, Name: "Contacto", Preview: "SECRET"}, nil
+	return model.Chat{ID: id, Name: "Contacto Inés", Preview: "SECRET"}, nil
 }
 func (m *mockAPI) Chats(context.Context, model.ChatQuery) (model.Chats, error) {
 	return model.Chats{Items: []model.Chat{{ID: hidden, Name: "SECRET"}}}, nil
@@ -35,7 +35,7 @@ func (m *mockAPI) Messages(_ context.Context, q model.MessageQuery) (model.Messa
 	if q.Query == "alias" || q.ChatID != allowed {
 		return model.Messages{Items: []model.Message{{ChatID: hidden, Text: "SECRET"}}}, nil
 	}
-	return model.Messages{Items: []model.Message{{ChatID: q.ChatID, Text: "Hola mundo", ID: "M"}}}, nil
+	return model.Messages{Items: []model.Message{{ChatID: q.ChatID, Text: "Hola mundo", ID: "M", FromMe: true, SenderID: "SECRET", Sender: "SECRET"}}}, nil
 }
 func (m *mockAPI) Send(_ context.Context, r model.SendRequest) (model.Message, error) {
 	m.calls.Add(1)
@@ -95,6 +95,7 @@ func TestMCPReadScope(t *testing.T) {
 	}
 	call(t, c, "status", map[string]any{}, false, "online")
 	call(t, c, "list_chats", map[string]any{}, false, "Contacto")
+	call(t, c, "list_chats", map[string]any{"query": "ines"}, false, "Inés")
 	call(t, c, "read_messages", map[string]any{"chat_id": allowed}, false, "Hola mundo")
 	call(t, c, "read_messages", map[string]any{"chat_id": hidden}, true, "autorizada")
 	call(t, c, "search_messages", map[string]any{"query": "foo"}, true, "autorizada")

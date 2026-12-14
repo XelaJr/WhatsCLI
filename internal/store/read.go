@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
-	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -82,19 +81,10 @@ func page(kind byte, token, query string, limit int) (int, int64, int64, error) 
 	return limit, ts, seq, nil
 }
 
-func fold(value string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.Mn, r) {
-			return -1
-		}
-		return unicode.ToLower(r)
-	}, norm.NFD.String(value))
-}
-
 // Only pass generated terms to MATCH. FTS operators, wildcards, punctuation
 // and quoted expressions from remote inputs can't change the query syntax.
 func searchTerms(query string) (string, error) {
-	words := strings.FieldsFunc(fold(query), func(r rune) bool {
+	words := strings.FieldsFunc(model.FoldSearch(query), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 	})
 	if len(words) == 0 || len(words) > MaxQueryWords {
@@ -165,7 +155,7 @@ func (s *Store) Chats(ctx context.Context, q model.ChatQuery) (model.Chats, erro
 		stmt += " AND (c.last_ts,c.seq)<(?,?)"
 		args = append(args, ts, seq)
 	}
-	if text := fold(strings.TrimSpace(q.Query)); text != "" {
+	if text := model.FoldSearch(strings.TrimSpace(q.Query)); text != "" {
 		stmt += " AND (instr(c.search_name,?) OR instr(c.jid,?))"
 		args = append(args, text, text)
 	}

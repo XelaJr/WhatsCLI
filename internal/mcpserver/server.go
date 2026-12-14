@@ -169,7 +169,7 @@ func (t tools) chats(ctx context.Context, _ *mcp.CallToolRequest, in listInput) 
 			return result(out, model.ErrInvalid)
 		}
 	}
-	query := strings.ToLower(strings.TrimSpace(in.Query))
+	query := model.FoldSearch(strings.TrimSpace(in.Query))
 	for i := start; i < len(t.policy.Chats); i++ {
 		id := t.policy.Chats[i]
 		c, err := t.api.Chat(ctx, id)
@@ -179,7 +179,7 @@ func (t tools) chats(ctx context.Context, _ *mcp.CallToolRequest, in listInput) 
 		if err != nil {
 			return result(out, err)
 		}
-		if c.ID != id || !(strings.Contains(strings.ToLower(c.Name), query) || strings.Contains(c.ID, query)) {
+		if c.ID != id || !(strings.Contains(model.FoldSearch(c.Name), query) || strings.Contains(c.ID, query)) {
 			continue
 		}
 		if len(out.Items) == n {
@@ -217,6 +217,15 @@ func (t tools) fetch(ctx context.Context, q model.MessageQuery) (*mcp.CallToolRe
 	for _, m := range out.Items {
 		if !t.allows(m.ChatID) || q.ChatID != "" && m.ChatID != q.ChatID {
 			return result(out, model.ErrForbidden)
+		}
+	}
+	// A user's own number or device ID is unnecessary to identify their
+	// outgoing messages. from_me is sufficient for the agent.
+	out.Items = slices.Clone(out.Items)
+	for i := range out.Items {
+		if out.Items[i].FromMe {
+			out.Items[i].SenderID = ""
+			out.Items[i].Sender = "Tú"
 		}
 	}
 	out.Next = t.seal(q, out.Next)
