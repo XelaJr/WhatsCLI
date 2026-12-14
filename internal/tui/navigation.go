@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"strings"
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
@@ -27,6 +26,7 @@ func (a *app) choose(group, index int) {
 	if chat.ID != a.selected.ID {
 		a.history = timeline{loading: true}
 		a.expiryAt = nil
+		a.markFailed = ""
 		a.want |= messages
 	}
 	a.group, a.selected = group, chat
@@ -118,7 +118,7 @@ func (a *app) scroll(lines int) {
 	if (lines > 0 && h.scroll == end) || (lines < 0 && h.scroll == 0) {
 		if h.page(lines > 0) {
 			h.loading, h.toTop, h.scroll = true, lines < 0, 0
-			h.items, h.rows = nil, nil
+			h.items, h.rows, h.bodies = nil, nil, nil
 			a.want |= messages
 		}
 		return
@@ -144,7 +144,7 @@ func (a *app) reply(direction int) {
 			}
 		}
 	} else if last := len(h.rows) - h.scroll - 1; last >= 0 {
-		start = h.rows[last].item + 1
+		start = int(h.rows[last].item) + 1
 	}
 	for i := start + direction; i >= 0 && i < len(h.items); i += direction {
 		m := h.items[i]
@@ -166,8 +166,7 @@ func (a *app) confirmReply() {
 		}
 		d := a.draft()
 		d.replyTo = m.ID
-		d.preview = elide(sender(m, a.selected)+"  "+strings.TrimSpace(plain(m.Text, false)), 100)
-		d.replyExpiry = m.ExpiresAt
+		d.replyAt, d.replyExpiry = m.Timestamp, m.ExpiresAt
 		d.key, d.issue = "", ""
 		a.focus, h.reply = composer, ""
 		a.newest()

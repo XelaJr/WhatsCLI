@@ -1,0 +1,46 @@
+GO ?= $(if $(wildcard .tools/go/bin/go),$(CURDIR)/.tools/go/bin/go,go)
+BINDIR ?= $(HOME)/.local/bin
+PYTHON ?= python3
+PROGRAM = ./cmd/whatscli
+BINARY = bin/whatscli
+GOFLAGS ?= -mod=readonly
+
+.PHONY: build run demo install test race vet check verify smoke bench audit
+
+build:
+	@mkdir -p bin
+	CGO_ENABLED=1 "$(GO)" build $(GOFLAGS) -trimpath -ldflags="-s -w" -o $(BINARY) $(PROGRAM)
+
+run: build
+	@./$(BINARY)
+
+demo: build
+	@./$(BINARY) --demo
+
+install: build
+	install -d "$(DESTDIR)$(BINDIR)"
+	install -m 0755 $(BINARY) "$(DESTDIR)$(BINDIR)/whatscli"
+
+test:
+	"$(GO)" test $(GOFLAGS) ./...
+
+race:
+	"$(GO)" test $(GOFLAGS) -race -shuffle=on -count=1 ./...
+
+vet:
+	"$(GO)" vet $(GOFLAGS) ./...
+
+verify:
+	"$(GO)" mod verify
+	"$(GO)" mod tidy -diff
+
+smoke: build
+	"$(PYTHON)" scripts/smoke.py ./$(BINARY)
+
+check: verify vet race smoke
+
+bench:
+	"$(GO)" test $(GOFLAGS) -run '^$$' -bench=. -benchmem -benchtime=1s ./internal/store ./internal/tui ./internal/wa
+
+audit:
+	"$(GO)" run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

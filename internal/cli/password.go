@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"syscall"
 	"unicode/utf8"
@@ -17,7 +16,7 @@ import (
 func (o options) keys(ctx context.Context, interactive bool) vault.Keys {
 	opts := vault.Keys{UsePassword: o.password || o.passwordFD >= 3}
 	if o.passwordFD >= 3 {
-		opts.Prompt = func(bool) ([]byte, error) { return passwordFD(o.passwordFD) }
+		opts.Prompt = func(bool) ([]byte, error) { return passwordFD(ctx, o.passwordFD) }
 	} else if interactive && !o.json && o.cmd != "mcp" {
 		opts.Prompt = func(create bool) ([]byte, error) {
 			f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
@@ -53,7 +52,7 @@ func (o options) keys(ctx context.Context, interactive bool) vault.Keys {
 	return opts
 }
 
-func passwordFD(fd int) ([]byte, error) {
+func passwordFD(ctx context.Context, fd int) ([]byte, error) {
 	if fd < 3 {
 		return nil, vault.ErrPassword
 	}
@@ -74,9 +73,15 @@ func passwordFD(fd int) ([]byte, error) {
 	} else if fi.Mode()&os.ModeNamedPipe == 0 {
 		return nil, vault.ErrPassword
 	}
-	data, err := io.ReadAll(io.LimitReader(f, vault.MaxPasswordBytes+3))
+	data, err := readBounded(ctx, f, vault.MaxPasswordBytes+3)
 	if err != nil {
 		clear(data)
+		if err == context.DeadlineExceeded {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, vault.ErrPassword
 	}
 	return bytes.TrimSuffix(bytes.TrimSuffix(data, []byte("\n")), []byte("\r")), nil

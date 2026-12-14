@@ -1,0 +1,137 @@
+"""Offline smoke tests against the compiled executable. Python 3, no dependencies."""
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+
+
+BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else "bin/whatscli").resolve()
+ID = "12025550101@s.whatsapp.net"
+
+
+def read_line(stream):
+    if not select.select([stream], [], [], 10)[0]:
+        raise TimeoutError("No response from WhatsCLI")
+    line = stream.readline()
+    if not line:
+        raise RuntimeError("WhatsCLI exited early")
+    return line
+
+
+@contextmanager
+def process(base, *args):
+    with subprocess.Popen(
+        [*base, *args],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        bufsize=0,
+    ) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    raise
+
+
+def cli(base, *args, text="", expected=0):
+    p = subprocess.run(
+        [*base, *args, "--json"], input=text, capture_output=True,
+        text=True, timeout=10,
+    )
+    assert p.returncode == expected and not p.stderr, (args, p.returncode, p.stderr)
+    record = json.loads(p.stdout)
+    assert record["v"] == 1 and record["ok"] == (expected == 0)
+    assert record["demo"]
+    return record["data" if expected == 0 else "error"]
+
+
+def mcp(base, writable):
+    args = ["mcp", "--allow-chat", ID]
+    if writable:
+        args.append("--allow-send")
+    with process(base, *args) as p:
+        serial = 0
+
+        def request(method, params, notification=False):
+            nonlocal serial
+            serial += 1
+            r = {"jsonrpc": "2.0", "method": method, "params": params}
+            if not notification:
+                r["id"] = serial
+            p.stdin.write(json.dumps(r).encode() + b"\n")
+            if notification:
+                return
+            result = json.loads(read_line(p.stdout))
+            assert result["id"] == serial and "error" not in result, result
+            return result["result"]
+
+        def call(name, **kwargs):
+            return request("tools/call", {"name": name, "arguments": kwargs})
+
+        init = request("initialize", {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {}, "clientInfo": {"name": "checks", "version": "1"},
+        })
+        assert init["serverInfo"]["name"] == "whatscli"
+        request("notifications/initialized", {}, notification=True)
+        methods = {t["name"] for t in request("tools/list", {})["tools"]}
+        assert ("send_text" in methods) == writable
+        assert call("status")["structuredContent"]["demo"]
+        chats = call("list_chats")["structuredContent"]["items"]
+        assert len(chats) == 1 and chats[0]["id"] == ID and "preview" not in chats[0]
+        assert call("read_messages", chat_id="10002@lid")["isError"]
+        assert call("search_messages", query="café")["isError"]
+        page = call("read_messages", chat_id=ID, limit=1)["structuredContent"]
+        assert len(page["items"]) == 1
+        earlier = call("read_messages", chat_id=ID, limit=1, cursor=page["next"])
+        assert earlier["structuredContent"]["items"][0]["id"] != page["items"][0]["id"]
+        if writable:
+            payload = dict(chat_id=ID, text="Comprobación de escritorio", key="integration-key")
+            assert call("send_text", **payload, confirm=False)["isError"]
+            sent = call("send_text", **payload, confirm=True)["structuredContent"]
+            assert sent["demo"] and sent["status"] == "sent"
+            retry = cli(base, "send", "--to", ID, "--stdin", "--confirm",
+                        "--key", payload["key"], text=payload["text"])
+            assert sent["id"] == retry["id"]
+            matches = cli(base, "search", "comprobacion", "--chat", ID)
+            assert len(matches["items"]) == 1
+        p.stdin.close()
+        assert p.wait(timeout=5) == 0
+        assert not p.stderr.read()
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="wc-", dir="/tmp") as directory:
+        os.environ["WHATSCLI_HOME"] = directory
+        base = [BINARY, "--demo", "--data-dir", directory]
+        assert cli(base, "status")["demo"]
+        for write in (False, True):
+            with process(base, "serve", *(["--share-send"] if write else [])) as host:
+                assert b"Demo" in read_line(host.stderr)
+                assert b"Ctrl+C" in read_line(host.stderr)
+                assert cli(base, "chats", "--limit", "1")["items"][0]["id"] == ID
+                assert cli(base, "send", "--to", ID, "--stdin", text="demo")["dry_run"]
+                if not write:
+                    denied = cli(base, "send", "--to", ID, "--stdin", "--confirm",
+                                 "--key", "x", text="demo", expected=5)
+                    assert denied["code"] == "forbidden"
+                mcp(base, write)
+                host.send_signal(signal.SIGINT)
+                assert host.wait(timeout=5) == 0
+            assert not (Path(directory) / "demo" / "local.sock").exists()
+        assert not (Path(directory) / "session.db").exists()
+    print("OK · CLI, JSON, Unix socket, MCP stdio, permissions and deduplication")
+
+
+if __name__ == "__main__":
+    main()

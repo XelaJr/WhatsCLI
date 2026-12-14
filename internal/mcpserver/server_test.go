@@ -20,7 +20,7 @@ type mockAPI struct {
 }
 
 func (m *mockAPI) Status(context.Context) (model.Status, error) {
-	return model.Status{State: "online", Linked: true, Online: true, Demo: true, QR: "SECRET"}, nil
+	return model.Status{State: "online", Linked: true, Online: true, Synced: true, Demo: true, QR: "SECRET"}, nil
 }
 func (m *mockAPI) Chat(_ context.Context, id string) (model.Chat, error) {
 	if id != allowed {
@@ -127,5 +127,36 @@ func TestInvalidPolicies(t *testing.T) {
 		if p.Validate() == nil {
 			t.Fatal("policy should have been rejected")
 		}
+	}
+}
+
+func TestScopedCursor(t *testing.T) {
+	seal, err := cursorCipher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := tools{cipher: seal}
+	q := model.MessageQuery{ChatID: allowed, Query: "texto"}
+	q.Cursor = a.seal(q, "local sequence")
+	if q.Cursor == "local sequence" || q.Cursor == "" {
+		t.Fatal("exposed cursor")
+	}
+	if got, err := a.unseal(q); err != nil || got != "local sequence" {
+		t.Fatal("cannot read original cursor", err)
+	}
+	bad := q
+	bad.ChatID = hidden
+	if _, err := a.unseal(bad); err == nil {
+		t.Fatal("cross-chat cursor")
+	}
+	bad = q
+	bad.Query = ""
+	if _, err := a.unseal(bad); err == nil {
+		t.Fatal("cross-query cursor")
+	}
+	bad = q
+	bad.Cursor += "x"
+	if _, err := a.unseal(bad); err == nil {
+		t.Fatal("modified cursor")
 	}
 }

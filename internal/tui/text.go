@@ -12,6 +12,14 @@ import (
 // a name cannot start a second row, set a window title, inject a bidi override,
 // activate a hyperlink or write to the terminal clipboard.
 func plain(s string, multiline bool) string {
+	for i := 0; ; i++ {
+		if i == len(s) {
+			return s
+		}
+		if (s[i] < ' ' || s[i] > '~') && !(multiline && s[i] == '\n') {
+			break
+		}
+	}
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -64,17 +72,27 @@ type line struct {
 	start int // byte offset in the source text
 }
 
-// wrap is also used by the composer. It keeps all spaces in the text, breaks
-// words only when necessary and records byte offsets for moving the cursor.
+// wrap is also used by the composer. It breaks words only when necessary and
+// records original byte offsets, including at a space used as a line break.
 func wrap(text string, width int) []line {
-	width = max(2, width)
 	var lines []line
+	walkLines(text, width, func(l line) { lines = append(lines, l) })
+	return lines
+}
+
+func walkLines(text string, width int, yield func(line)) {
+	width = max(2, width)
 	start, i, col, breakAt := 0, 0, 0, 0
 	state := -1
 	for i < len(text) {
-		g, _, w, next := uniseg.FirstGraphemeClusterInString(text[i:], state)
-		if g == "\n" {
-			lines = append(lines, line{text[start:i], start})
+		// An ASCII letter may still be followed by a combining mark.
+		// Only skip grapheme segmentation if both bytes are ASCII.
+		g, w, next := text[i:i+1], 1, -1
+		if text[i] >= utf8.RuneSelf || (i+1 < len(text) && text[i+1] >= utf8.RuneSelf) {
+			g, _, w, next = uniseg.FirstGraphemeClusterInString(text[i:], state)
+		}
+		if g == "\n" || (g == " " && col == width) {
+			yield(line{text[start:i], start})
 			i++
 			start, col, breakAt, state = i, 0, 0, -1
 			continue
@@ -83,18 +101,18 @@ func wrap(text string, width int) []line {
 			if breakAt > start {
 				i = breakAt
 			}
-			lines = append(lines, line{text[start:i], start})
+			yield(line{text[start:i], start})
 			start, col, breakAt, state = i, 0, 0, -1
 			continue
 		}
 		i += len(g)
 		col += w
 		state = next
-		if g == " " {
+		if g == " " && i-start > 1 {
 			breakAt = i
 		}
 	}
-	return append(lines, line{text[start:], start})
+	yield(line{text[start:], start})
 }
 
 // Editor positions are byte indices at grapheme boundaries, never rune counts
@@ -166,13 +184,6 @@ func (e editor) layout(width int) (lines []line, x, y int) {
 		y++
 	}
 	x = cells(e.value[lines[y].start:e.pos])
-	if x == width {
-		x = 0
-		y++
-		lines = append(lines, line{})
-		copy(lines[y+1:], lines[y:])
-		lines[y] = line{"", e.pos}
-	}
 	return
 }
 

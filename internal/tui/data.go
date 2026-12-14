@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +30,45 @@ type snapshot struct {
 	query                        model.MessageQuery
 	chats                        [2]model.Chats
 	page                         model.Messages
+	outsidePage                  *model.Chat
 	statusErr, chatsErr, pageErr error
+}
+
+var errRecipient = errors.New("ha cambiado el identificador del chat")
+
+func (s *snapshot) readMessages(ctx context.Context, api model.API) {
+	// A conversation can move out of its page because of incoming traffic.
+	// Check its exact identity before continuing to show a cached header.
+	if access, ok := api.(model.Access); ok && s.fields&contacts != 0 && s.chatsErr == nil {
+		match := func(chat model.Chat) bool { return chat.ID == s.query.ChatID }
+		if !slices.ContainsFunc(s.chats[0].Items, match) && !slices.ContainsFunc(s.chats[1].Items, match) {
+			chat, err := access.Chat(ctx, s.query.ChatID)
+			if err != nil {
+				s.pageErr = err
+				return
+			}
+			if !match(chat) {
+				s.pageErr = errRecipient
+				return
+			}
+			chat.Preview = ""
+			s.outsidePage = &chat
+		}
+	}
+	s.page, s.pageErr = api.Messages(ctx, s.query)
+	for _, m := range s.page.Items {
+		if m.ChatID != s.query.ChatID {
+			// A reconciled alias may be valid for reading from the store
+			// while being a different send target. Require a new selection.
+			s.pageErr = errRecipient
+			return
+		}
+	}
+}
+
+func dropConversation(err error) bool {
+	return errors.Is(err, model.ErrLocked) || errors.Is(err, model.ErrNotFound) ||
+		errors.Is(err, model.ErrForbidden) || errors.Is(err, errRecipient)
 }
 
 func (a *app) chatQueries() (q [2]model.ChatQuery) {
@@ -72,7 +111,7 @@ func (a *app) fetch() {
 				}
 			}
 			if s.fields&messages != 0 && s.query.ChatID != "" {
-				s.page, s.pageErr = a.api.Messages(ctx, s.query)
+				s.readMessages(ctx, a.api)
 			}
 		}
 		select {
@@ -85,6 +124,10 @@ func (a *app) fetch() {
 func (a *app) apply(s snapshot) {
 	if s.generation != a.generation {
 		return
+	}
+	if errors.Is(s.statusErr, model.ErrUnlinked) || errors.Is(s.chatsErr, model.ErrUnlinked) || errors.Is(s.pageErr, model.ErrUnlinked) {
+		s.statusErr = nil
+		s.status = model.Status{State: "logged_out", Detail: "Dispositivo desvinculado."}
 	}
 	if s.statusErr != nil {
 		a.status = model.Status{State: "error", Detail: "No se pudo consultar la sesión. Pulsa Ctrl+L para reintentar."}
@@ -112,8 +155,10 @@ func (a *app) apply(s snapshot) {
 			if a.loginTimeout == nil {
 				a.loginTimeout = time.After(25 * time.Second)
 			}
-			if s.status.Synced && a.loginDone == nil {
+			if s.status.Synced {
 				a.loginDone = time.After(2500 * time.Millisecond)
+			} else {
+				a.loginDone = nil
 			}
 		}
 		return
@@ -128,7 +173,7 @@ func (a *app) apply(s snapshot) {
 		return
 	}
 	if a.revalidating {
-		if s.chatsErr != nil || (s.pageErr != nil && !errors.Is(s.pageErr, model.ErrLocked) && !errors.Is(s.pageErr, model.ErrNotFound)) {
+		if s.chatsErr != nil || (s.pageErr != nil && !dropConversation(s.pageErr)) {
 			a.notify("No se pudo actualizar. Ctrl+L para reintentar.")
 			return
 		}
@@ -143,13 +188,18 @@ func (a *app) apply(s snapshot) {
 	}
 	if s.fields&messages != 0 && s.query.ChatID != "" && s.query == a.messageQuery() {
 		if s.pageErr == nil {
+			if s.outsidePage != nil {
+				a.selected = *s.outsidePage
+			}
 			a.history.set(s.page)
 			a.expiryAt = expiration(s.page.Items)
 			return
 		}
 		a.notify(queryError(s.pageErr))
 		a.history.loading = false
-		if errors.Is(s.pageErr, model.ErrLocked) || errors.Is(s.pageErr, model.ErrNotFound) {
+		if dropConversation(s.pageErr) {
+			c := &a.chats[a.group]
+			c.items = slices.DeleteFunc(c.items, func(chat model.Chat) bool { return chat.ID == a.selected.ID })
 			delete(a.drafts, a.selected.ID)
 			a.history, a.selected, a.focus = timeline{}, model.Chat{}, list
 		}
@@ -174,7 +224,9 @@ func queryError(err error) string {
 	switch {
 	case errors.Is(err, model.ErrInvalid):
 		return "Revisa la búsqueda. Usa un máximo de 16 palabras y 256 bytes."
-	case errors.Is(err, model.ErrLocked):
+	case errors.Is(err, errRecipient):
+		return "Ha cambiado el identificador. Vuelve a elegir el destinatario."
+	case errors.Is(err, model.ErrLocked), errors.Is(err, model.ErrForbidden):
 		return "Este chat está bloqueado."
 	case errors.Is(err, model.ErrNotFound):
 		return "El chat o mensaje ya no está disponible."
@@ -185,7 +237,13 @@ func queryError(err error) string {
 
 func (a *app) setChats(chats [2]model.Chats) {
 	for i, page := range chats {
-		a.chats[i].items, a.chats[i].next = page.Items, page.Next
+		items := slices.Clone(page.Items)
+		// The sidebar only needs metadata. Do not retain disappearing
+		// message previews when a different chat is active.
+		for j := range items {
+			items[j].Preview = ""
+		}
+		a.chats[i].items, a.chats[i].next = items, page.Next
 	}
 	// A new message may reorder either list or move a conversation off the
 	// current page. Never change a draft's recipient due to a refresh.
@@ -253,8 +311,8 @@ func (a *app) marked(r markResult) {
 
 type composition struct {
 	editor
-	replyTo, preview, key, issue string
-	replyExpiry                  int64
+	replyTo, key, issue  string
+	replyAt, replyExpiry int64
 }
 
 type draft struct {
@@ -292,6 +350,8 @@ type sendResult struct {
 	err     error
 }
 
+const syncingNotice = "Sincronizando. Conservamos tu borrador."
+
 func (a *app) send() {
 	if a.opts.ReadOnly || !a.visible() || a.focus != composer || a.selected.ID == "" || !a.interactive() || a.layout.tooSmall {
 		return
@@ -304,8 +364,16 @@ func (a *app) send() {
 		a.notify("Sin conexión. Conservamos tu borrador en esta ventana.")
 		return
 	}
+	if !a.status.Synced {
+		a.notify(syncingNotice)
+		return
+	}
 	if d.pending {
 		a.notify("Espera a que termine el envío anterior.")
+		return
+	}
+	if d.replyTo != "" && d.replyExpiry > 0 && d.replyExpiry <= time.Now().Unix() {
+		a.notify("El mensaje ha caducado. Pulsa Esc para cancelar la respuesta.")
 		return
 	}
 	if d.key == "" {
@@ -327,8 +395,31 @@ func (a *app) send() {
 	})
 }
 
-// Retain the original key on ambiguous errors. A retry of unmodified text is
-// the same operation. Never overwrite what was typed during the network call.
+// Only an explicit rejection permits a new key. Timeouts, lost acknowledgements
+// and unrecognized failures must keep the original operation id on a retry.
+func recoverSend(c composition, err error) composition {
+	c.issue = "Sin confirmar. Comprueba el chat antes de reenviar."
+	switch {
+	case errors.Is(err, model.ErrUnknown):
+		return c
+	case errors.Is(err, model.ErrSyncing):
+		c.issue = syncingNotice
+	case errors.Is(err, model.ErrOffline):
+		c.issue = "Sin conexión. Mensaje sin enviar."
+	case errors.Is(err, model.ErrRejected):
+		c.issue = "Envío rechazado. Revisa el destino antes de reintentar."
+	case errors.Is(err, model.ErrForbidden):
+		c.issue = "Envío no autorizado. Revisa los permisos de la sesión."
+	case errors.Is(err, model.ErrInvalid), errors.Is(err, model.ErrNotFound), errors.Is(err, model.ErrLocked):
+		c.issue = "No se puede enviar. Revisa el texto y el destinatario."
+	default:
+		return c
+	}
+	c.key = ""
+	return c
+}
+
+// Never overwrite what was typed during the network call.
 func (a *app) sent(r sendResult) {
 	d := a.drafts[r.chatID]
 	if d == nil || d != r.draft {
@@ -336,13 +427,7 @@ func (a *app) sent(r sendResult) {
 	}
 	d.pending = false
 	if r.err != nil {
-		r.content.issue = "Sin confirmar. Comprueba el chat antes de reenviar."
-		switch {
-		case errors.Is(r.err, model.ErrOffline), errors.Is(r.err, model.ErrUnlinked):
-			r.content.issue = "Sin conexión. Mensaje sin enviar."
-		case errors.Is(r.err, model.ErrInvalid), errors.Is(r.err, model.ErrNotFound), errors.Is(r.err, model.ErrLocked):
-			r.content.issue = "No se puede enviar. Revisa el texto y el destinatario."
-		}
+		r.content = recoverSend(r.content, r.err)
 		if d.value == "" && d.replyTo == "" {
 			d.composition = r.content
 		} else {

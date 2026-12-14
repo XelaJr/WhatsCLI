@@ -180,7 +180,13 @@ func TestMaliciousTerminalContentAndExpiry(t *testing.T) {
 
 type metered struct {
 	tcell.Screen
-	put int
+	put    int
+	frames int
+}
+
+func (s *metered) Show() {
+	s.frames++
+	s.Screen.Show()
 }
 
 func (s *metered) Put(x, y int, g string, style tcell.Style) (string, int) {
@@ -195,10 +201,10 @@ func TestIncrementalDraw(t *testing.T) {
 	press(a, tcell.KeyEnter)
 	typeText(a, "prueba")
 	a.draw()
-	m.put = 0
+	m.put, m.frames = 0, 0
 	a.draw()
-	if m.put != 0 {
-		t.Fatalf("unchanged frame wrote %d cells", m.put)
+	if m.put != 0 || m.frames != 0 {
+		t.Fatalf("unchanged frame wrote %d cells and %d frames", m.put, m.frames)
 	}
 	typeText(a, "s")
 	a.draw()
@@ -235,5 +241,24 @@ func BenchmarkWrapHistoryPage(b *testing.B) {
 	for b.Loop() {
 		h := timeline{items: items}
 		h.prepare(65, 32, now)
+	}
+}
+
+// An adversarial but valid page can contain more than 1.6 million lines.
+// Benchmark the full page so memory regressions are visible as well as time.
+func BenchmarkFragmentedHistoryPage(b *testing.B) {
+	body := strings.Repeat("\n", model.MaxTextBytes)
+	items := make([]model.Message, 100)
+	for i := range items {
+		items[i] = model.Message{ID: fmt.Sprint(i), Timestamp: 1770000123, Text: body}
+	}
+	now := time.Now()
+	b.ReportAllocs()
+	for b.Loop() {
+		h := timeline{items: items}
+		h.prepare(65, 32, now)
+		if len(h.rows) != len(items)*(len(body)+1)+1 {
+			b.Fatal("dropped rows")
+		}
 	}
 }

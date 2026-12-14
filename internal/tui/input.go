@@ -31,6 +31,10 @@ func (a *app) event(ev tcell.Event) bool {
 		} else if p := a.paste; p != nil {
 			a.paste = nil
 			if a.visible() && a.interactive() && !a.layout.tooSmall && p.focus == a.focus && p.chatID == a.selected.ID {
+				if p.Len() > model.MaxTextBytes {
+					a.notify("El texto pegado supera los 16 KiB. No se ha añadido.")
+					break
+				}
 				if a.focus == list {
 					a.focus = findChat
 				}
@@ -45,7 +49,7 @@ func (a *app) event(ev tcell.Event) bool {
 					p.WriteRune(ev.Rune())
 				case tcell.KeyEnter:
 					p.WriteByte('\r')
-				case tcell.KeyCtrlJ:
+				case tcell.KeyCtrlJ, tcell.KeyLF:
 					p.WriteByte('\n')
 				case tcell.KeyTab:
 					p.WriteByte(' ')
@@ -96,9 +100,13 @@ func (a *app) key(ev *tcell.EventKey) bool {
 		case tcell.KeyEsc, tcell.KeyEnter:
 			a.help = false
 			a.reveal()
-		case tcell.KeyUp, tcell.KeyPgUp:
+		case tcell.KeyUp:
+			a.helpTop--
+		case tcell.KeyDown:
+			a.helpTop++
+		case tcell.KeyPgUp:
 			a.helpTop -= max(1, a.p.height-5)
-		case tcell.KeyDown, tcell.KeyPgDn:
+		case tcell.KeyPgDn:
 			a.helpTop += max(1, a.p.height-5)
 		}
 		return false
@@ -108,6 +116,9 @@ func (a *app) key(ev *tcell.EventKey) bool {
 	}
 	switch k {
 	case tcell.KeyCtrlK:
+		if a.focus == findText || a.focus == selectReply {
+			a.newest()
+		}
 		a.focus = findChat
 	case tcell.KeyCtrlF:
 		if a.selected.ID != "" {
@@ -208,7 +219,7 @@ func (a *app) escape() {
 		d := a.draft()
 		switch {
 		case d.replyTo != "":
-			d.replyTo, d.preview, d.key, d.issue = "", "", "", ""
+			d.replyTo, d.key, d.issue = "", "", ""
 		case a.history.scroll > 0 || a.history.current() != "":
 			a.newest()
 		default:
@@ -295,7 +306,7 @@ func (a *app) editKey(ev *tcell.EventKey) {
 	case tcell.KeyRune:
 		a.insert(string(ev.Rune()))
 		return
-	case tcell.KeyCtrlJ:
+	case tcell.KeyCtrlJ, tcell.KeyLF:
 		if a.focus == composer {
 			a.insert("\n")
 		}

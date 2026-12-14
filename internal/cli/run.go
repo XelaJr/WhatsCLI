@@ -71,7 +71,7 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 		}
 		return "Datos locales eliminados. Revisa los dispositivos vinculados en el móvil.", nil
 	case "send":
-		request, err = o.readSend(in)
+		request, err = o.readSend(ctx, in)
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +110,7 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 		}
 	}()
 	api := s.API
-	if o.sync || o.cmd == "sync" {
+	if o.sync || o.cmd == "sync" || o.cmd == "send" && o.confirm {
 		if err = service.WaitReady(ctx, api, true); err != nil {
 			return nil, err
 		}
@@ -155,9 +155,6 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 		if !o.confirm {
 			return r, nil
 		}
-		if err = service.WaitReady(ctx, api, false); err != nil {
-			return nil, err
-		}
 		m, err := api.Send(ctx, request)
 		if err != nil {
 			return nil, err
@@ -178,6 +175,7 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 		if o.policy.Send && s.ReadOnly {
 			return nil, errShareSend
 		}
+		o.policy.Offline = o.offline
 		server, err := mcpserver.New(api, o.policy, version)
 		if err != nil {
 			return nil, err
@@ -198,8 +196,14 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 	return nil, errUsage
 }
 
-func (o options) readSend(in io.Reader) (model.SendRequest, error) {
-	data, err := io.ReadAll(io.LimitReader(in, model.MaxTextBytes+3))
+func (o options) readSend(ctx context.Context, in io.Reader) (model.SendRequest, error) {
+	data, err := readBounded(ctx, in, model.MaxTextBytes+3)
+	if ctx.Err() != nil {
+		return model.SendRequest{}, ctx.Err()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return model.SendRequest{}, err
+	}
 	if err != nil || len(data) > model.MaxTextBytes+2 {
 		return model.SendRequest{}, errStdin
 	}

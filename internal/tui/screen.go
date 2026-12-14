@@ -48,6 +48,7 @@ type painter struct {
 	width, height    int
 	frame, last      []pixel
 	cursorX, cursorY int
+	lastX, lastY     int
 }
 
 func newPainter(s tcell.Screen) *painter { return &painter{screen: s, palette: colors(s)} }
@@ -65,12 +66,18 @@ func (p *painter) begin() {
 }
 
 func (p *painter) show(sync bool) {
+	changed := sync || p.cursorX != p.lastX || p.cursorY != p.lastY
 	for i, cell := range p.frame {
 		if cell.glyph != "" && cell != p.last[i] {
 			p.screen.Put(i%p.width, i/p.width, cell.glyph, cell.style)
+			changed = true
 		}
 	}
 	p.last, p.frame = p.frame, p.last
+	if !changed {
+		return
+	}
+	p.lastX, p.lastY = p.cursorX, p.cursorY
 	p.screen.ShowCursor(p.cursorX, p.cursorY)
 	if sync {
 		p.screen.Sync()

@@ -165,8 +165,14 @@ func (a *app) onExit() error {
 func (a *app) run(parent context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	a.ctx = ctx
-	defer a.wg.Wait()
-	defer cancel()
+	defer func() {
+		cancel()
+		// A send may take an instant to settle. Blank the alternate screen
+		// immediately, before waiting for the worker goroutines to stop.
+		a.p.begin()
+		a.p.show(false)
+		a.wg.Wait()
+	}()
 
 	events := make(chan tcell.Event, 128)
 	a.wg.Go(func() { a.p.screen.ChannelEvents(events, ctx.Done()) })
@@ -202,13 +208,14 @@ func (a *app) run(parent context.Context) error {
 			draw = a.paste == nil || !a.visible()
 		case _, ok := <-changes:
 			if !ok {
-				a.hidden = true
-				a.draw()
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
 				return model.ErrOffline
 			}
+			// A history transfer arrives in multiple batches, often after
+			// the first "synced" event. Require a short idle period.
+			a.loginDone = nil
 			if a.refreshAt == nil {
 				a.refreshAt = time.After(40 * time.Millisecond)
 			}

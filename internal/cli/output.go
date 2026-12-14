@@ -205,11 +205,11 @@ func describe(err error) (failure, int) {
 		return f, 2
 	case "unlinked":
 		return f, 3
-	case "offline":
+	case "offline", "syncing":
 		return f, 4
 	case "forbidden", "locked":
 		return f, 5
-	case "conflict", "send_unknown":
+	case "conflict", "send_unknown", "rejected":
 		return f, 6
 	default:
 		return f, 1

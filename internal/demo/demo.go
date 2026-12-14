@@ -43,6 +43,26 @@ func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
 	const hour = time.Hour
 	chats := []thread{
 		{"Clara Vidal", minute, 2, []string{
+			"[Foto] Por fin he revelado el carrete de la excursión",
+			">¡Qué luz! ¿Es desde el mirador de arriba?",
+			"Sí, justo antes de que empezara a llover.",
+			"Hay otra en la que sales corriendo con la mochila abierta.",
+			">Esa va directa al álbum familiar.",
+			"Te la paso luego 😂",
+			">Por cierto, ¿al final encontraste las gafas?",
+			"En el bolsillo pequeño de la mochila. Cómo no.",
+			">Menos mal, ya me veía subiendo a buscarlas.",
+			"Me debes una visita a la costa.",
+			">El finde que viene, si el tiempo acompaña.",
+			"Trato hecho.",
+			">He encontrado dos rutas desde el pueblo.",
+			">Una pasa por el pinar y la otra bordea los acantilados.",
+			"Me gusta más la segunda.",
+			"¿Se puede volver por la playa?",
+			">Con marea baja, sí. Voy a mirar los horarios.",
+			"[Audio] 0:18",
+			">Al mediodía estará baja. Tenemos margen.",
+			"Pues ya tenemos plan.",
 			"¿Sigues con ganas de ir al faro el sábado?",
 			">Sí, he mirado la ruta esta mañana.",
 			">Son 9 km desde la estación, casi todo al lado del mar.",
@@ -56,7 +76,7 @@ func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
 			"Y la cámara, que el sábado dan sol ☀️",
 			"¿Quedamos a las 8:30 debajo del reloj?",
 		}},
-		{"Diego Soto", 18 * minute, 0, []string{"¿Tienes el libro que te dejé? ", ">Sí, te lo llevo el jueves.", "Genial, gracias."}},
+		{"Diego Soto", 18 * minute, 0, []string{"¿Tienes el libro que te dejé?", ">Sí, te lo llevo el jueves.", "Genial, gracias."}},
 		{"Inés Martín", 43 * minute, 1, []string{">¿Llegaste bien?", "¡Sí! Acabo de entrar en casa."}},
 		{"Leo", 2 * hour, 0, []string{"¿Te apuntas a correr mañana?", ">Esta vez paso, tengo fisio."}},
 		{"Marta Gil", 4 * hour, 0, []string{">¿Qué tal ha salido?", "[Foto] El primer pan de la temporada"}},
@@ -90,6 +110,12 @@ func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
 				ID: fmt.Sprintf("demo-%02d-%02d", idx+1, j+1), ChatID: id,
 				Timestamp: last.Add(-time.Duration(len(thread.lines)-j-1) * 95 * time.Second).Unix(),
 				Kind:      "text", Text: content, FromMe: fromMe, Sender: thread.name, SenderID: id,
+			}
+			if idx == 0 && j < 20 {
+				m.Timestamp -= int64(24 * 60 * 60)
+				if j < 12 {
+					m.Timestamp -= int64(48 * 60 * 60)
+				}
 			}
 			if strings.HasPrefix(content, "[Foto]") {
 				m.Kind = "image"

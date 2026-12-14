@@ -362,7 +362,7 @@ func TestPagedHistoryAndAnchor(t *testing.T) {
 	press(a, tcell.KeyPgUp)
 	a.draw()
 	h := &a.history
-	visible := func() string { return h.rows[len(h.rows)-1-h.scroll].text }
+	visible := func() string { return h.content(h.rows[len(h.rows)-1-h.scroll]) }
 	before := visible()
 	page.Items = append(slices.Clone(page.Items[1:]), model.Message{ID: "new", Text: "nuevo", Timestamp: 1770000100})
 	h.set(page)
@@ -421,5 +421,147 @@ func TestEventLoopRemainsResponsiveDuringSendAndClosesOnDisconnect(t *testing.T)
 	}
 	if strings.Contains(painted(s), "Clara") {
 		t.Fatal("contents still displayed after subscriber was closed")
+	}
+}
+
+func TestSyncingPreservesDraftBeforeAndDuringSend(t *testing.T) {
+	a, s, f := fixture(t, 86, 24)
+	press(a, tcell.KeyEnter)
+	typeText(a, "espera")
+	a.status.Synced = false
+	press(a, tcell.KeyEnter)
+	a.draw()
+	if len(f.requests) != 0 || a.draft().value != "espera" || !strings.Contains(painted(s), "Sincronizando") || !strings.Contains(painted(s), "borrador") {
+		t.Fatal("sent before sync or lost draft")
+	}
+	a.status.Synced = true
+	f.sendErr = model.ErrSyncing
+	press(a, tcell.KeyEnter)
+	a.sent(take(t, a.sends))
+	if a.draft().value != "espera" || a.draft().issue != syncingNotice {
+		t.Fatal("did not preserve draft after an asynchronous sync error")
+	}
+}
+
+func TestReplyPreviewCannotResurrectDeletedText(t *testing.T) {
+	a, s, _ := fixture(t, 100, 26)
+	press(a, tcell.KeyEnter, tcell.KeyCtrlR, tcell.KeyEnter)
+	a.draw()
+	if a.draft().replyTo == "" || strings.Count(painted(s), "Quedamos") != 2 {
+		t.Fatal("expected a reply with original preview")
+	}
+	replaced := slices.Clone(a.history.items)
+	replaced[len(replaced)-1].Kind = "deleted"
+	a.history.set(model.Messages{Items: replaced})
+	a.draw()
+	if strings.Contains(painted(s), "Quedamos") {
+		t.Fatal("reply showed a deleted message")
+	}
+}
+
+func TestOversizedPasteIsRejectedAtomically(t *testing.T) {
+	a, _, _ := fixture(t, 80, 24)
+	press(a, tcell.KeyEnter)
+	typeText(a, "texto anterior")
+	a.event(tcell.NewEventPaste(true))
+	typeText(a, strings.Repeat("\r\n", model.MaxTextBytes/2+1))
+	a.event(tcell.NewEventPaste(false))
+	if a.draft().value != "texto anterior" || a.notice == "" {
+		t.Fatal("paste was partially inserted after line ending normalization")
+	}
+}
+
+type aliasAPI struct {
+	*fake
+	target model.Chat
+}
+
+func (f aliasAPI) Chat(context.Context, string) (model.Chat, error) { return f.target, nil }
+
+func TestOffPageSelectionRequiresSameRecipient(t *testing.T) {
+	a, s, f := fixture(t, 100, 26)
+	press(a, tcell.KeyEnter)
+	typeText(a, "borrador")
+	original := a.selected
+	f.Batch.Chats = f.Batch.Chats[1:]
+	a.api = aliasAPI{f, original}
+	a.want = all
+	refresh(t, a)
+	if a.selected.ID != original.ID || a.draft().value != "borrador" {
+		t.Fatal("lost recipient that moved outside the page")
+	}
+	a.api = aliasAPI{f, model.Chat{ID: "987@lid", Name: original.Name}}
+	a.want = all
+	refresh(t, a)
+	if a.focus != list || a.selected.ID != "" || strings.Contains(painted(s), "borrador") || !strings.Contains(a.notice, "identificador") {
+		t.Fatal("continued to use a changed recipient")
+	}
+	press(a, tcell.KeyEnter)
+	if len(f.requests) != 0 {
+		t.Fatal("draft switched recipients")
+	}
+}
+
+func TestSwitchesAcrossSidebarPages(t *testing.T) {
+	a, s, _ := fixture(t, 78, 18)
+	a.chats[0].next = "second"
+	press(a, tcell.KeyEnd, tcell.KeyDown)
+	if a.selected.ID != "" || a.chatQueries()[0].Cursor != "second" {
+		t.Fatal("next page was not requested")
+	}
+	a.setChats([2]model.Chats{{Items: []model.Chat{{Name: "Otra página", ID: "101@lid"}}}, {}})
+	a.draw()
+	if !strings.Contains(painted(s), "Otra página") {
+		t.Fatal("missing second page")
+	}
+	press(a, tcell.KeyUp)
+	if a.chatQueries()[0].Cursor != "" || !a.selectLast {
+		t.Fatal("wrong previous page")
+	}
+	refresh(t, a)
+	if a.index() != len(a.chats[0].items)-1 {
+		t.Fatal("going back did not select the edge of the page")
+	}
+}
+
+func TestDoNotRevealStaleRepliesAfterUnmask(t *testing.T) {
+	a, s, _ := fixture(t, 104, 26)
+	before := snapshot{status: a.status, fields: all, chatQueries: a.chatQueries(), query: a.messageQuery()}
+	press(a, tcell.KeyCtrlP, tcell.KeyCtrlP)
+	a.apply(before)
+	a.draw()
+	if strings.Contains(painted(s), "Clara") || !a.revalidating {
+		t.Fatal("used a read initiated before the mask")
+	}
+	refresh(t, a)
+	if !strings.Contains(painted(s), "Clara") {
+		t.Fatal("failed to restore after a fresh read")
+	}
+	a.apply(snapshot{status: a.status, generation: a.generation, fields: all, chatsErr: model.ErrUnlinked})
+	a.draw()
+	if strings.Contains(painted(s), "Clara") || a.interactive() {
+		t.Fatal("exposed data when the session was revoked mid-read")
+	}
+}
+
+func TestSendRecoveryRotatesKeyOnlyAfterRejection(t *testing.T) {
+	original := composition{editor: editor{value: "texto", pos: 5}, replyTo: "mensaje", key: "tui-abc"}
+	for _, err := range []error{
+		model.ErrOffline, model.ErrSyncing, model.ErrForbidden, model.ErrInvalid,
+		model.ErrNotFound, model.ErrLocked, model.ErrRejected,
+	} {
+		got := recoverSend(original, fmt.Errorf("wrapped: %w", err))
+		if got.key != "" || got.value != original.value || got.replyTo != original.replyTo || got.issue == "" {
+			t.Errorf("unexpected recovery after %v: %+v", err, got)
+		}
+	}
+	for _, err := range []error{
+		model.ErrUnknown, model.ErrUnlinked, model.ErrConflict, context.DeadlineExceeded,
+		errors.New("network failure"), errors.Join(model.ErrUnknown, model.ErrOffline),
+	} {
+		got := recoverSend(original, err)
+		if got.key != original.key || !strings.Contains(got.issue, "Comprueba") {
+			t.Errorf("unsafe retry after %v: %+v", err, got)
+		}
 	}
 }

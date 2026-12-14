@@ -85,6 +85,8 @@ func (a *app) connectionLabel() (string, tcell.Style) {
 	switch {
 	case a.opts.ReadOnly:
 		return "Solo lectura", p.muted
+	case a.status.Online && !a.status.Synced:
+		return "Sincronizando", p.warning
 	case a.status.Demo:
 		return "● Demo", p.accent
 	case a.status.Online:
@@ -284,8 +286,22 @@ func (a *app) drawComposer(now time.Time) {
 		info = "Ctrl+Y recupera el mensaje sin confirmar"
 	case d.pending:
 		info, infoStyle = "Enviando…", p.muted
+	case a.status.Online && !a.status.Synced && l.sidebar == 0 && l.mainWidth < 54:
+		info = "Sincronizando…"
 	case d.replyTo != "":
-		info, infoStyle = "↳ "+d.preview, p.name
+		// Derive the preview from the live index. Storing a copy in the
+		// draft could resurrect a message after deletion or expiration.
+		info, infoStyle = "↳ "+time.Unix(d.replyAt, 0).Format("02/01/2006 15:04"), p.name
+		for _, m := range a.history.items {
+			if m.ID == d.replyTo {
+				if m.Kind == "deleted" {
+					info, infoStyle = "Mensaje eliminado. Esc cancela la respuesta.", p.warning
+				} else {
+					info = "↳ " + sender(m, a.selected) + "  " + plain(m.Text, false)
+				}
+				break
+			}
+		}
 		if d.replyExpiry > 0 && d.replyExpiry <= now.Unix() {
 			info, infoStyle = "Mensaje caducado. Esc cancela la respuesta.", p.warning
 		}
@@ -361,45 +377,76 @@ func (a *app) drawFooter() {
 	case selectReply:
 		actions = []string{"↑↓ Elegir", "Intro Responder", "Esc Cancelar"}
 	}
-	actions = append(actions, "F1 Ayuda", "^P Ocultar", "^C Salir", "^F Mensajes", "^G Chats/grupos")
+	if p.width < 70 {
+		actions = actions[:min(2, len(actions))]
+		if p.width < 45 {
+			actions = actions[:1]
+		}
+	}
+	actions = append(actions, "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos")
 	p.hints(y, actions...)
 }
 
 func (a *app) drawHelp() {
 	p := a.p
-	lines := []string{
-		"↑ ↓ o j k     Elegir conversación",
-		"Ctrl+G        Alternar chats y grupos",
-		"Intro o Tab   Abrir el chat o volver a la lista con Tab",
-		"/ o Ctrl+K    Buscar un chat por nombre o identificador",
-		"Ctrl+F        Buscar palabras en la conversación",
-		"RePág AvPág   Desplazar el historial y cambiar de página",
-		"Ctrl+Fin      Volver al mensaje más reciente",
-		"Ctrl+R        Elegir un mensaje con ↑↓ para responder",
-		"Intro         Enviar el texto al destinatario visible",
-		"Ctrl+J        Insertar un salto de línea",
-		"Ctrl+W / U    Borrar una palabra o vaciar el campo",
-		"Ctrl+Y        Recuperar un borrador de un envío fallido",
-		"Esc           Cancelar la acción o volver a la lista",
-		"Ctrl+P        Ocultar o mostrar la pantalla",
-		"Ctrl+L        Actualizar los datos y redibujar",
-		"Ctrl+C        Salir y descartar los borradores locales",
-		"",
-		"✓ Enviado   ✓✓ Entregado   ✓✓ en verde leído   ? Sin confirmar",
-		"Al abrir un chat solo se actualiza el contador local.",
-		"Comprueba el identificador de destino antes del envío.",
+	type hint struct{ key, action string }
+	var lines []hint
+	width := min(66, p.width-2)
+	add := func(key, action string) {
+		space := width
+		if key != "" {
+			space -= 14
+		}
+		for _, part := range wrap(action, space) {
+			lines = append(lines, hint{key, part.text})
+			if key != "" {
+				key = " "
+			}
+		}
+	}
+	add("↑ ↓ o j k", "Elegir conversación")
+	add("Ctrl+G", "Alternar chats y grupos")
+	add("Intro o Tab", "Abrir el chat")
+	add("/ o Ctrl+K", "Buscar un chat por nombre o identificador")
+	add("Ctrl+F", "Buscar palabras en la conversación")
+	add("RePág AvPág", "Desplazar el historial y cambiar de página")
+	add("Ctrl+Fin", "Volver al mensaje más reciente")
+	if !a.opts.ReadOnly {
+		add("Ctrl+R", "Elegir un mensaje con ↑↓ para responder")
+		add("Intro", "Enviar al destinatario visible")
+		add("Ctrl+J", "Insertar un salto de línea")
+		add("Ctrl+W / U", "Borrar una palabra o vaciar el campo")
+		add("Ctrl+Y", "Recuperar un borrador de un envío fallido")
+	}
+	add("Esc", "Cancelar la acción o volver a la lista")
+	add("Ctrl+P", "Ocultar o mostrar la pantalla")
+	add("Ctrl+L", "Actualizar los datos y redibujar")
+	if a.opts.ReadOnly {
+		add("Ctrl+C", "Salir")
+		add("", "Solo lectura. Se conservan los contadores de mensajes.")
+	} else {
+		add("Ctrl+C", "Salir y descartar los borradores locales")
+		add("", "")
+		add("", "✓ Enviado   ✓✓ Entregado   ✓✓ en verde leído   ? Sin confirmar")
+		add("", "Al abrir un chat solo se actualiza el contador local.")
+		add("", "Comprueba el identificador de destino antes del envío.")
 	}
 	if a.selected.ID != "" {
-		lines = append(lines, "Destino actual  "+plain(a.selected.ID, false))
+		add("Destino", plain(a.selected.ID, false))
 	}
 	n := max(1, p.height-5)
 	a.helpTop = max(0, min(a.helpTop, len(lines)-n))
-	x := max(1, (p.width-66)/2)
+	x := max(1, (p.width-width)/2)
 	y := max(1, (p.height-min(n, len(lines))-3)/2)
 	status := fmt.Sprintf("WhatsCLI %s   ·   Teclado", plain(a.opts.Version, false))
-	p.put(x, y-1, p.width-x-1, status, p.accent)
-	for i, s := range lines[a.helpTop:min(len(lines), a.helpTop+n)] {
-		p.put(x, y+1+i, p.width-x-1, elide(s, p.width-x-1), p.text)
+	p.put(x, y-1, width, status, p.accent)
+	for i, entry := range lines[a.helpTop:min(len(lines), a.helpTop+n)] {
+		left := x
+		if entry.key != "" {
+			p.put(x, y+1+i, 13, entry.key, p.name)
+			left += 14
+		}
+		p.put(left, y+1+i, x+width-left, entry.action, p.text)
 	}
 	p.hints(p.height-1, "Esc Volver", "↑↓ Desplazar", "^P Ocultar", "^C Salir")
 }
