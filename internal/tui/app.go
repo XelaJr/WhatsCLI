@@ -122,7 +122,7 @@ type app struct {
 func newApp(screen tcell.Screen, api model.API, opts Options) *app {
 	return &app{
 		p: newPainter(screen), api: api, opts: opts,
-		status: model.Status{State: "connecting"},
+		status: model.Status{State: "loading"},
 		reads:  make(chan snapshot, 1), sends: make(chan sendResult, 1),
 		marks: make(chan markResult, 1), want: all,
 	}

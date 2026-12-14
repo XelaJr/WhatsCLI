@@ -36,6 +36,9 @@ func (a *app) draw() {
 		} else {
 			p.center(h/2, "Actualizando…", p.muted)
 		}
+	case a.status.State == "loading":
+		// The first snapshot may be a demo or an already linked session.
+		p.center(h/2, "Cargando…", p.muted)
 	case !a.interactive():
 		a.drawLogin()
 	case a.help:

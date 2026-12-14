@@ -18,6 +18,21 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
+func TestFirstFrameWaitsForSessionStatus(t *testing.T) {
+	s := simulation(t, 96, 26)
+	a := newApp(s, demoAPI(t), Options{})
+	a.ctx = t.Context()
+	t.Cleanup(a.wg.Wait)
+	a.draw()
+	if frame := painted(s); !strings.Contains(frame, "Cargando") || strings.Contains(frame, "WhatsApp") || strings.Contains(frame, "vinculación") {
+		t.Fatal("announced a connection before receiving the session status")
+	}
+	refresh(t, a)
+	if frame := painted(s); !strings.Contains(frame, "Demo") || strings.Contains(frame, "Cargando") {
+		t.Fatal("demo did not replace the initial frame")
+	}
+}
+
 func TestQRPreservesQuietZoneAndIsScannable(t *testing.T) {
 	s := simulation(t, 80, 24)
 	a := newApp(s, nil, Options{LoginOnly: true})
