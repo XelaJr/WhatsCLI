@@ -69,6 +69,7 @@ type Batch struct {
 	MarkRead    map[string]int64
 	ClearBefore map[string]int64
 	Locked      map[string]bool
+	Restricted  map[string]bool
 	Contacts    []Chat
 	History     bool // history batches never increment unread counters per message
 	Chats       []Chat
