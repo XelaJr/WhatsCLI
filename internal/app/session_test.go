@@ -11,8 +11,12 @@ import (
 
 	"github.com/XelaJr/WhatsCLI/internal/demo"
 	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/XelaJr/WhatsCLI/internal/service"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
 	"github.com/zalando/go-keyring"
+	"go.mau.fi/whatsmeow/proto/waAdv"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 )
 
 func TestDemoCommands(t *testing.T) {
@@ -85,6 +89,86 @@ func TestDemoCommands(t *testing.T) {
 	}
 	if _, err = Open(ctx, Options{Dir: dir}); !errors.Is(err, vault.ErrEmpty) {
 		t.Fatal("demo created a real profile", err)
+	}
+}
+
+// Use the full profile lifecycle without enabling the network. The device is
+// synthetic and only the outgoing transport and OS keyring are simulated.
+func TestLinkedProfileSurvivesRestartAndRevocationErasesIt(t *testing.T) {
+	keyring.MockInit()
+	defer keyring.MockRestore()
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "profile")
+	first, err := Open(ctx, Options{Dir: dir, AllowPair: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	container := sqlstore.NewWithDB(first.store.DB(), "sqlite3", nil)
+	device := container.NewDevice()
+	owner := types.NewJID("12025550199", types.DefaultUserServer)
+	owner.Device = 4
+	device.ID = &owner
+	device.LID = types.NewJID("33775566", types.HiddenUserServer)
+	device.Account = &waAdv.ADVSignedDeviceIdentity{
+		Details: []byte("test account"), AccountSignature: make([]byte, 64),
+		AccountSignatureKey: make([]byte, 32), DeviceSignature: make([]byte, 64),
+	}
+	if err = device.Save(ctx); err != nil {
+		t.Fatal(err)
+	}
+	online := model.Status{State: "online", Linked: true, Online: true, Synced: true}
+	core := first.API.(*service.Service)
+	core.Attach(demo.Transport{}, online)
+	if err = demo.Seed(ctx, core, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r := model.SendRequest{ChatID: demo.PrimaryChat, Text: "Mensaje persistente", Key: "restart-1"}
+	original, err := core.Send(ctx, r)
+	if err != nil || original.Status != "sent" {
+		t.Fatal("simulated send failed", err)
+	}
+	if err = first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := Open(ctx, Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	st, err := second.API.Status(ctx)
+	if err != nil || !st.Linked || st.Online || st.Demo || st.QR != "" {
+		t.Fatal("reopening an existing account should not request a QR", err)
+	}
+	if err = second.Logout(ctx); !errors.Is(err, model.ErrOffline) {
+		t.Fatal("offline logout must not discard the device", err)
+	}
+	q := model.MessageQuery{ChatID: r.ChatID, Query: "persistente"}
+	page, err := second.API.Messages(ctx, q)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != original.ID {
+		t.Fatal("offline history was not restored", err)
+	}
+	core = second.API.(*service.Service)
+	core.Attach(demo.Transport{}, online)
+	retry, err := core.Send(ctx, r)
+	if err != nil || retry.ID != original.ID {
+		t.Fatal("retry after restart must retain its original receipt", err)
+	}
+
+	core.SetStatus(model.Status{State: "logged_out"})
+	core.SetStatus(online) // a delayed callback may arrive while closing
+	if _, err = second.API.Messages(ctx, q); !errors.Is(err, model.ErrUnlinked) {
+		t.Fatal("revocation must immediately prevent reads", err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal("revocation left profile files", err)
+	}
+	if users, err := keyring.ListUsers("WhatsCLI"); err != nil || len(users) != 0 {
+		t.Fatal("revocation left a profile key", err)
 	}
 }
 
