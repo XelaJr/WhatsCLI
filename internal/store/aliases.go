@@ -1,0 +1,133 @@
+package store
+
+import (
+	"maps"
+	"slices"
+
+	"github.com/XelaJr/WhatsCLI/internal/model"
+)
+
+// WhatsApp can initially identify a contact by LID and disclose the phone JID
+// later. Flatten links and migrate both chat rows and group participants in the
+// same transaction, before interpreting any other part of the batch.
+func (w *writer) mergeAliases(aliases map[string]string) error {
+	for _, old := range slices.Sorted(maps.Keys(aliases)) {
+		source, err := canonical(w.ctx, w.tx, old)
+		if err != nil {
+			return err
+		}
+		target, err := canonical(w.ctx, w.tx, aliases[old])
+		if err != nil {
+			return err
+		}
+		if source == target {
+			continue
+		}
+		if source != old {
+			// A conflicting rebind could mix unrelated recipients.
+			return model.ErrInvalid
+		}
+		if _, err := w.tx.ExecContext(w.ctx, "INSERT INTO wc_aliases(source,target) VALUES(?,?)", old, target); err != nil {
+			return err
+		}
+		if _, err := w.tx.ExecContext(w.ctx, "UPDATE wc_aliases SET target=? WHERE target=?", target, old); err != nil {
+			return err
+		}
+		if _, err := w.tx.ExecContext(w.ctx, "UPDATE wc_messages SET sender_id=? WHERE sender_id=?", target, old); err != nil {
+			return err
+		}
+		if err := w.moveOverrides(old, target); err != nil {
+			return err
+		}
+		if err := w.mergeChat(old, target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *writer) moveOverrides(old, target string) error {
+	result, err := w.tx.ExecContext(w.ctx, `
+		INSERT INTO wc_overrides(jid,mid,author,ts,kind,body,expires,gc)
+		SELECT CASE WHEN jid=?1 THEN ?2 ELSE jid END,mid,
+			CASE WHEN author='peer:'||?1 THEN 'peer:'||?2 ELSE author END,ts,kind,body,expires,gc
+		FROM wc_overrides WHERE jid=?1 OR author='peer:'||?1
+		ON CONFLICT(jid,mid,author) DO UPDATE SET
+			ts=excluded.ts,kind=excluded.kind,body=excluded.body,expires=excluded.expires,gc=excluded.gc
+		WHERE kind<>'deleted' AND (excluded.kind='deleted' OR ts<excluded.ts)
+	`, old, target)
+	if err != nil {
+		return err
+	}
+	if changed, _ := result.RowsAffected(); changed > 0 {
+		w.firstSeq = 1
+	}
+	_, err = w.tx.ExecContext(w.ctx, "DELETE FROM wc_overrides WHERE jid=?1 OR author='peer:'||?1", old)
+	return err
+}
+
+func (w *writer) mergeChat(old, target string) error {
+	result, err := w.tx.ExecContext(w.ctx, `
+		INSERT INTO wc_chats(jid,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,clear_ts,unread,timer,timer_version)
+		SELECT ?,name,name_rank,search_name,is_group,visible,locked,last_ts,read_ts,clear_ts,unread,timer,timer_version
+		FROM wc_chats WHERE jid=?
+		ON CONFLICT(jid) DO UPDATE SET
+			name=CASE WHEN name='' OR excluded.name_rank>name_rank THEN excluded.name ELSE name END,
+			search_name=CASE WHEN name='' OR excluded.name_rank>name_rank THEN excluded.search_name ELSE search_name END,
+			name_rank=max(name_rank,excluded.name_rank),
+			is_group=max(is_group,excluded.is_group),
+			visible=max(visible,excluded.visible),
+			locked=locked|excluded.locked,
+			last_ts=max(last_ts,excluded.last_ts),
+			read_ts=max(read_ts,excluded.read_ts),
+			clear_ts=max(clear_ts,excluded.clear_ts),
+			unread=max(unread,excluded.unread),
+			timer=CASE WHEN timer IS NULL OR (excluded.timer IS NOT NULL AND excluded.timer_version>timer_version)
+				THEN excluded.timer ELSE timer END,
+			timer_version=max(timer_version,excluded.timer_version)
+	`, target, old)
+	if err != nil {
+		return err
+	}
+	if moved, err := result.RowsAffected(); err != nil || moved == 0 {
+		return err
+	}
+	// Reconcile overlapping history without undoing an edit or a revocation.
+	const overlap = `
+		FROM wc_messages AS src
+		WHERE dst.jid=?1 AND src.jid=?2 AND src.mid=dst.mid
+			AND src.mine=dst.mine AND (src.mine=1 OR src.sender_id=dst.sender_id)`
+	queries := []string{
+		`UPDATE wc_messages AS dst SET body=src.body,kind=src.kind,edited_at=src.edited_at,reply_to=src.reply_to` +
+			overlap + ` AND dst.kind<>'deleted' AND (src.kind='deleted' OR src.edited_at>dst.edited_at)`,
+		`UPDATE wc_messages AS dst SET status=max(dst.status,src.status),
+			expires=CASE WHEN src.expires>0 AND (dst.expires=0 OR src.expires<dst.expires)
+				THEN src.expires ELSE dst.expires END` + overlap,
+		"UPDATE OR IGNORE wc_messages SET jid=?1 WHERE jid=?2",
+		"UPDATE wc_sends SET jid=?1 WHERE jid=?2",
+	}
+	for _, query := range queries {
+		if _, err := w.tx.ExecContext(w.ctx, query, target, old); err != nil {
+			return err
+		}
+	}
+	if _, err := w.tx.ExecContext(w.ctx, "DELETE FROM wc_messages WHERE jid=?", old); err != nil {
+		return err
+	}
+	if _, err := w.tx.ExecContext(w.ctx, "DELETE FROM wc_chats WHERE jid=?", old); err != nil {
+		return err
+	}
+	w.firstSeq = 1
+	var mask int
+	var before int64
+	if err := w.tx.QueryRowContext(w.ctx, "SELECT locked,clear_ts FROM wc_chats WHERE jid=?", target).Scan(&mask, &before); err != nil {
+		return err
+	}
+	if mask != 0 {
+		return w.lock(target, mask)
+	}
+	if before >= 0 {
+		return w.clearBefore(target, before)
+	}
+	return nil
+}

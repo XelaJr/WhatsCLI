@@ -1,0 +1,123 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/XelaJr/WhatsCLI/internal/model"
+)
+
+func outbound(id, text string) model.Message {
+	return model.Message{ChatID: directID, ID: id, Text: text, Kind: "text", FromMe: true, Timestamp: time.Now().Unix(), Status: "pending"}
+}
+
+func TestReservationSurvivesRestartAndLostAck(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "outbox.db")
+	key := testKey()
+	s := openTest(t, path, key)
+	msg := outbound("x", "hola")
+	first, ok, err := s.Reserve(ctx, "operation-1", msg)
+	if err != nil || !ok || first != msg {
+		t.Fatal(first, ok, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTest(t, path, key)
+	retry := outbound("y", "hola")
+	got, ok, err := s.Reserve(ctx, "operation-1", retry)
+	if err != nil || ok || got.ID != "x" || got.Status != "unknown" {
+		t.Fatal(got, ok, err)
+	}
+	for _, change := range []func(*model.Message){
+		func(m *model.Message) { m.ChatID = groupID }, func(m *model.Message) { m.Text = "distinto" }, func(m *model.Message) { m.ReplyTo = "quote" },
+	} {
+		altered := retry
+		change(&altered)
+		if _, ok, err := s.Reserve(ctx, "operation-1", altered); ok || !errors.Is(err, model.ErrConflict) {
+			t.Fatal(ok, err)
+		}
+	}
+	msg.Status = "sent"
+	msg.Timestamp += 2
+	apply(t, s, model.Batch{Messages: []model.Message{msg}})
+	if got := message(t, s, directID, "x"); got != msg {
+		t.Fatal("send confirmation", got)
+	}
+	for _, status := range []string{"delivered", "read", "unknown", "failed", "sent", "delivered"} {
+		apply(t, s, model.Batch{Receipts: []model.Receipt{{ChatID: directID, IDs: []string{"x"}, Status: status}}})
+	}
+	apply(t, s, model.Batch{Messages: []model.Message{msg}})
+	if got, ok, err := s.Reserve(ctx, "operation-1", retry); err != nil || ok || got.ID != "x" || got.Status != "read" {
+		t.Fatal(got, ok, err)
+	}
+	if _, ok, err := s.Reserve(ctx, "", retry); err != nil || !ok {
+		t.Fatal("empty key should dispatch", err)
+	}
+	if _, ok, err := s.Reserve(ctx, "different", retry); ok || !errors.Is(err, model.ErrConflict) {
+		t.Fatal("duplicate protocol ID", err)
+	}
+	apply(t, s, model.Batch{ClearBefore: map[string]int64{directID: msg.Timestamp}})
+	retry.Timestamp = msg.Timestamp + 1
+	if _, ok, err := s.Reserve(ctx, "operation-1", retry); ok || !errors.Is(err, model.ErrConflict) {
+		t.Fatal("purged key reused", err)
+	}
+	if err := s.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Reserve(ctx, "operation-1", retry); err != nil || !ok {
+		t.Fatal("key retained after account change", err)
+	}
+}
+
+func TestConcurrentReservations(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t)
+	var dispatches atomic.Int64
+	var wg sync.WaitGroup
+	for i := range 64 {
+		wg.Go(func() {
+			m := outbound(fmt.Sprintf("test-%d", i), "solo una vez")
+			got, ok, err := s.Reserve(ctx, "shared-key", m)
+			if err != nil || got.Text != m.Text {
+				t.Error(err, got)
+				return
+			}
+			if ok {
+				dispatches.Add(1)
+			}
+			result, err := s.Messages(ctx, model.MessageQuery{ChatID: directID})
+			if err != nil || len(result.Items) != 1 || result.Items[0] != got {
+				t.Error("wrong result", err, result)
+			}
+		})
+	}
+	wg.Wait()
+	if dispatches.Load() != 1 {
+		t.Fatal("multiple dispatches", dispatches.Load())
+	}
+}
+
+func TestReservationAliasGuard(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t)
+	msg := outbound("a", "alias")
+	msg.ChatID = lidID
+	if _, ok, err := s.Reserve(ctx, "k", msg); err != nil || !ok {
+		t.Fatal(err)
+	}
+	apply(t, s, model.Batch{Aliases: map[string]string{lidID: directID}})
+	if _, ok, err := s.Reserve(ctx, "different", msg); ok || !errors.Is(err, model.ErrNotFound) {
+		t.Fatal("redirected send", err)
+	}
+	msg.ChatID = directID
+	if got, ok, err := s.Reserve(ctx, "k", msg); ok || err != nil || got.ChatID != directID || got.ID != "a" {
+		t.Fatal(got, ok, err)
+	}
+}

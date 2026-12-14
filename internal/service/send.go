@@ -91,7 +91,9 @@ func (s *Service) Send(ctx context.Context, r model.SendRequest) (model.Message,
 			return m, model.ErrUnknown
 		}
 	}
-	if m.ExpiresAt > 0 {
+	ttl = 0
+	if m.ExpiresAt > m.Timestamp {
+		ttl = uint32(m.ExpiresAt - m.Timestamp)
 		signal(s.expiry)
 	}
 	s.notify()

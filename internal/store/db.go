@@ -1,0 +1,262 @@
+// Package store owns the encrypted WhatsCLI cache. Whatsmeow uses the same
+// connection pool for its device keys, prekeys and session state.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	_ "embed"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+
+	"github.com/XelaJr/WhatsCLI/internal/model"
+	sqlite3 "github.com/omnilium/go-sqlcipher"
+)
+
+var (
+	errOpen    = errors.New("no se pudo abrir la base cifrada, comprueba la clave y la integridad del archivo")
+	errPrivate = errors.New("el archivo de datos y sus auxiliares deben ser archivos privados del usuario")
+	errCipher  = errors.New("SQLCipher no está activo con la configuración requerida")
+)
+
+//go:embed schema.sql
+var schema string
+
+type Store struct {
+	db *sql.DB
+}
+
+// Open expects a private directory and one owning process. A process that
+// crashed after dispatch must never cause an automatic retransmission.
+func Open(ctx context.Context, path string, key [32]byte) (*Store, error) {
+	if key == [32]byte{} || path == "" || strings.ContainsRune(path, 0) || path == ":memory:" {
+		return nil, model.ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, errOpen
+	}
+	if err := prepareFiles(path); err != nil {
+		return nil, err
+	}
+	db := sql.OpenDB(&connector{path: path, key: key})
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	s := &Store{db: db}
+	if err := s.initialize(ctx); err != nil {
+		db.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) DB() *sql.DB { return s.db }
+
+func (s *Store) Close() error { return s.db.Close() }
+
+// Pre-create the file privately regardless of the user's umask. SQLite derives
+// the mode of its WAL and shared memory files from that of the main database.
+func prepareFiles(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err == nil {
+		if file.Close() != nil {
+			return errOpen
+		}
+	} else if !errors.Is(err, os.ErrExist) {
+		return errOpen
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		info, err := os.Lstat(path + suffix)
+		if suffix != "" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return errPrivate
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
+			return errPrivate
+		}
+	}
+	return nil
+}
+
+// Keep the key out of persistent DSNs, errors, SQLite's URI buffer and global
+// driver registrations. A new physical connection always sets the key before
+// its first database read. sql.DB calls Close when the pool is closed.
+type connector struct {
+	path string
+	mu   sync.Mutex
+	key  [32]byte
+}
+
+func (c *connector) Driver() driver.Driver { return &sqlite3.SQLiteDriver{} }
+
+func (c *connector) Close() error {
+	c.mu.Lock()
+	clear(c.key[:])
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	key := c.key
+	c.mu.Unlock()
+	if key == [32]byte{} {
+		return nil, errOpen
+	}
+	params := url.Values{
+		"mode":             {"rw"},
+		"_key":             {"x'" + hex.EncodeToString(key[:]) + "'"},
+		"_journal_mode":    {"WAL"},
+		"_foreign_keys":    {"on"},
+		"_busy_timeout":    {"5000"},
+		"_txlock":          {"immediate"},
+		"_secure_delete":   {"on"},
+		"_synchronous":     {"FULL"},
+		"_stmt_cache_size": {"64"},
+		"_cache_size":      {"-4096"},
+	}
+	dsn := url.URL{Scheme: "file", Path: c.path, RawQuery: params.Encode()}
+	conn, err := c.Driver().Open(dsn.String())
+	if err != nil {
+		return nil, errOpen
+	}
+	if err := verifyConnection(ctx, conn); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func verifyConnection(ctx context.Context, conn driver.Conn) error {
+	exec, ok := conn.(driver.ExecerContext)
+	if !ok {
+		return errCipher
+	}
+	if _, err := exec.ExecContext(ctx, "PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF", nil); err != nil {
+		return errCipher
+	}
+	q, ok := conn.(driver.QueryerContext)
+	if !ok {
+		return errCipher
+	}
+	for _, check := range []struct{ pragma, value string }{
+		{"cipher_status", "1"},
+		{"cipher_use_hmac", "1"},
+		{"cipher_plaintext_header_size", "0"},
+		{"foreign_keys", "1"},
+		{"journal_mode", "wal"},
+		{"temp_store", "2"},
+		{"trusted_schema", "0"},
+		{"synchronous", "2"},
+	} {
+		rows, err := q.QueryContext(ctx, "PRAGMA "+check.pragma, nil)
+		if err != nil {
+			return errCipher
+		}
+		var values [1]driver.Value
+		ok := len(rows.Columns()) == 1 && rows.Next(values[:]) == nil && fmt.Sprint(values[0]) == check.value
+		if rows.Close() != nil || !ok {
+			return fmt.Errorf("%w (%s)", errCipher, check.pragma)
+		}
+	}
+	return nil
+}
+
+// The default transaction mode is BEGIN IMMEDIATE. In WAL mode this serializes
+// writers up front without blocking unrelated readers or risking a deferred
+// read-to-write upgrade race in Reserve.
+func (s *Store) write(ctx context.Context, f func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := f(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) initialize(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		var version int
+		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+			return errOpen
+		}
+		switch version {
+		case 0:
+			if _, err := tx.ExecContext(ctx, schema); err != nil {
+				return fmt.Errorf("no se pudo preparar el índice de mensajes: %w", err)
+			}
+		case 1:
+		default:
+			return errors.New("la base de datos requiere una versión más reciente de WhatsCLI")
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE wc_messages SET status=2 WHERE status=1"); err != nil {
+			return err
+		}
+		_, err := purge(ctx, tx)
+		return err
+	})
+}
+
+// Clear forgets WhatsCLI data on account changes. Whatsmeow exclusively owns
+// its own session tables and may be using the same pool during sign-out.
+func (s *Store) Clear(ctx context.Context) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			DELETE FROM wc_messages;
+			DELETE FROM wc_overrides;
+			DELETE FROM wc_chats;
+			DELETE FROM wc_aliases;
+			DELETE FROM wc_sends;
+			INSERT INTO wc_search(wc_search) VALUES('rebuild');`)
+		return err
+	})
+}
+
+// PurgeExpired is physical housekeeping. Queries independently enforce expiry,
+// even if a cleanup job hasn't run yet.
+func (s *Store) PurgeExpired(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		var err error
+		n, err = purge(ctx, tx)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func purge(ctx context.Context, tx *sql.Tx) (int64, error) {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM wc_overrides WHERE gc>0 AND gc<=unixepoch()"); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, "DELETE FROM wc_messages WHERE expires>0 AND expires<=unixepoch()")
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
