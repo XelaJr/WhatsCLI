@@ -33,6 +33,7 @@ vet:
 verify:
 	"$(GO)" mod verify
 	"$(GO)" mod tidy -diff
+	"$(PYTHON)" -B scripts/test_release_version.py
 
 smoke: build
 	"$(PYTHON)" scripts/smoke.py ./$(BINARY)

@@ -8,7 +8,7 @@ WhatsApp en la terminal de **Linux, macOS y Windows 11 x64**, con chats y grupos
 
 ## Instalación rápida
 
-No necesitas Go, compiladores ni WSL. Los instaladores descargan el ejecutable autocontenido (con SQLCipher y OpenSSL integrados) desde GitHub Releases y verifican su suma SHA-256 con `checksums.txt`.
+No necesitas Go, compiladores ni WSL. Los instaladores descargan la [última versión estable](https://github.com/XelaJr/WhatsCLI/releases/latest) para tu sistema desde GitHub Releases y verifican su suma SHA-256 con `checksums.txt`. El ejecutable incluye SQLCipher y OpenSSL.
 
 ### Linux y macOS (x86_64 y arm64)
 
@@ -26,10 +26,9 @@ irm https://raw.githubusercontent.com/XelaJr/WhatsCLI/main/scripts/install.ps1 |
 
 Instala el binario nativo en `%LOCALAPPDATA%\Programs\WhatsCLI\whatscli.exe` y añade la carpeta al `PATH` del usuario. Si tenías otra terminal abierta, vuelve a abrirla.
 
-- **Versión concreta:** define `WHATSCLI_VERSION=v0.1.0` (Linux/macOS: `curl -fsSL .../install.sh | WHATSCLI_VERSION=v0.1.0 sh`; Windows: `$env:WHATSCLI_VERSION='v0.1.0'; irm .../install.ps1 | iex`).
-- **Carpeta de destino:** define `WHATSCLI_INSTALL_DIR` antes de ejecutar el instalador.
-- **Actualizar:** cierra las sesiones abiertas de `whatscli` y vuelve a ejecutar el mismo comando.
-- **Repositorio privado:** la descarga directa sin autenticación requiere que el repositorio sea público y tenga una release publicada (al subir una etiqueta `v*`, el [flujo de GitHub Actions](.github/workflows/release.yml) compila y publica los binarios automáticamente). Si el repositorio es privado, define `GITHUB_TOKEN` (o usa `gh release download`) para autenticarte.
+- Para **actualizar**, cierra todas las instancias de WhatsCLI y vuelve a ejecutar el mismo comando. Comprueba la versión instalada con `whatscli --version`.
+- Para fijar una versión concreta, define `WHATSCLI_VERSION` con una etiqueta como `v0.2.0`. Quita esa variable para volver a instalar la última versión estable.
+- Para elegir la carpeta de destino, define `WHATSCLI_INSTALL_DIR` antes de ejecutar el instalador.
 
 ## Empezar
 
@@ -201,6 +200,12 @@ make bench-cli
 ```
 
 `make check` verifica módulos, ejecuta `go vet` y las pruebas con detector de carreras. Después prueba la terminal, la CLI y MCP con datos ficticios. Este último paso usa Python 3 sin paquetes adicionales. `make audit` consulta la base de vulnerabilidades de Go. Los [resultados y las condiciones de las pruebas](docs/pruebas.md) separan los tiempos del almacén, la interfaz y los procesos completos.
+
+### Publicación de versiones
+
+Cada envío o fusión en `main` inicia el [flujo de publicación](.github/workflows/release.yml). Los cambios de un mismo envío se publican juntos. GitHub Actions comprueba los cinco binarios y prepara los paquetes, las fuentes y las sumas SHA-256. Si alguna comprobación falla, el instalador sigue ofreciendo la última versión publicada.
+
+Las publicaciones se procesan en cola. El número de parche aumenta automáticamente a partir de `v0.2.0`. Las etiquetas estables como `v0.3.0` permiten iniciar una serie nueva. Las versiones preliminares como `v0.3.0-rc.1` quedan fuera de la instalación predeterminada. El botón **Run workflow** genera paquetes de prueba sin publicar versiones.
 
 ## Licencia
 

@@ -2,6 +2,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v*'
   workflow_dispatch:
@@ -15,11 +16,30 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  # Serialize version selection through publication, including manual tags.
+  group: ${{ github.event_name == 'workflow_dispatch' && format('dry-run-{0}', github.run_id) || 'whatscli-release' }}
+  queue: max
 
 jobs:
+  prepare:
+    name: Select release version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -B scripts/test_release_version.py
+      - id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: python3 -B scripts/release_version.py
+
   build:
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -55,6 +75,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -65,24 +87,12 @@ jobs:
       - name: Resolve release metadata
         shell: bash
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           GOOS_TARGET: ${{ matrix.goos }}
           GOARCH_TARGET: ${{ matrix.goarch }}
           ARCHIVE_EXT: ${{ matrix.archive }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            RAW_VERSION="${GITHUB_REF_NAME}"
-          elif [[ -n "${INPUT_VERSION}" ]]; then
-            RAW_VERSION="${INPUT_VERSION}"
-          else
-            RAW_VERSION="0.0.0-dev.${GITHUB_SHA:0:7}"
-          fi
-          VERSION="${RAW_VERSION#v}"
-          [[ "$VERSION" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,100}$ ]] || {
-            echo "Invalid version label" >&2
-            exit 1
-          }
           ARCHIVE_NAME="whatscli_${VERSION}_${GOOS_TARGET}_${GOARCH_TARGET}.${ARCHIVE_EXT}"
           {
             echo "VERSION=${VERSION}"
@@ -297,12 +307,20 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
 
     steps:
+      - name: Checkout for publishing
+        if: github.event_name == 'push'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Download all build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -322,7 +340,9 @@ jobs:
           done
           test -s LICENSE
           test -s THIRD_PARTY_NOTICES.md
-          test -s whatscli_*_source.tar.gz
+          for archive in darwin_amd64.tar.gz darwin_arm64.tar.gz linux_amd64.tar.gz linux_arm64.tar.gz windows_amd64.zip source.tar.gz; do
+            test -s "whatscli_${VERSION}_$archive"
+          done
           LC_ALL=C sha256sum whatscli_* LICENSE THIRD_PARTY_NOTICES.md SOURCES.md > checksums.txt
           cat checksums.txt
 
@@ -333,29 +353,8 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-      - name: Create or update GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
+      - name: Publish the verified commit
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          NOTES="[GPL-3.0-only]($BASE/LICENSE) · [Avisos de terceros]($BASE/THIRD_PARTY_NOTICES.md) · [Código fuente y módulos de Go]($BASE/whatscli_${TAG#v}_source.tar.gz) · [Fuentes por plataforma]($BASE/SOURCES.md)"
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" dist/* --repo "${GITHUB_REPOSITORY}" --clobber
-          else
-            EXTRA_ARGS=()
-            if [[ "${TAG}" == *-* ]]; then
-              EXTRA_ARGS+=(--prerelease)
-            fi
-            gh release create "${TAG}" dist/* \
-              --repo "${GITHUB_REPOSITORY}" \
-              --title "WhatsCLI ${TAG}" \
-              --notes "$NOTES" \
-              --generate-notes \
-              --verify-tag \
-              "${EXTRA_ARGS[@]}"
-          fi
+        run: bash scripts/publish_release.sh
