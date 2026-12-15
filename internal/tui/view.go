@@ -61,12 +61,15 @@ func (a *app) cachedComposerLayout(d *draft, width int) ([]line, int, int) {
 func (a *app) tryFastComposerDraw(now time.Time) bool {
 	st := &a.composerState
 	if !st.valid || a.sync || a.hidden || a.blurred || a.help || a.revalidating ||
-		a.status.State == "loading" || !a.interactive() || a.opts.ReadOnly ||
+		a.window != nil || a.status.State == "loading" || !a.interactive() || a.opts.ReadOnly ||
 		a.focus != composer || a.history.zoom != "" || a.previews.busy ||
 		a.recovery.done != nil || a.recovery.after != nil {
 		return false
 	}
 	p := a.p
+	if p.reports != nil && !p.probed && a.display.ShowMedia {
+		return false
+	}
 	w, h := p.screen.Size()
 	if w != st.width || h != st.height || p.screen != st.screen || p.graphics != st.graphics {
 		return false
@@ -92,7 +95,7 @@ func (a *app) tryFastComposerDraw(now time.Time) bool {
 	if nowUnix >= st.dayEnd || (st.historyExpires > 0 && nowUnix >= st.historyExpires) {
 		return false
 	}
-	if a.p.graphics != nil && (a.p.graphics.resized || a.p.graphics.upload != nil) {
+	if a.p.graphics != nil && (a.p.graphics.resized || a.p.graphics.upload != nil || a.p.graphics.render != nil) {
 		return false
 	}
 	d := a.drafts[a.selected.ID]
@@ -156,12 +159,19 @@ func (a *app) draw() {
 	a.composerState.valid = false
 	p := a.p
 	p.begin()
+	if p.reports != nil && !p.probed && a.display.ShowMedia && a.interactive() && a.active() {
+		p.probed = true
+		p.tty.probe(p.protocol)
+	}
 	w, h := p.width, p.height
 	a.layout = layout{tooSmall: w < 32 || h < 11}
 	keepGraphics := false
+	a.syncWindow()
 	switch {
 	case a.hidden:
 		p.center(h/2, "Ctrl+P para volver", p.muted)
+	case a.window != nil:
+		p.center(h/2, "Imagen abierta en WhatsCLI", p.muted)
 	case a.blurred && a.maskOnBlur():
 		// On focus-aware terminals, leave the inactive pane empty.
 	case a.revalidating:
@@ -206,7 +216,7 @@ func (a *app) draw() {
 }
 
 func (a *app) snapshotComposerFastState() {
-	if a.hidden || a.blurred || a.help || a.revalidating || a.status.State == "loading" ||
+	if a.hidden || a.blurred || a.help || a.revalidating || a.window != nil || a.status.State == "loading" ||
 		!a.interactive() || a.opts.ReadOnly || a.focus != composer || a.history.zoom != "" ||
 		a.layout.tooSmall || a.layout.mainWidth <= 0 || a.previews.busy ||
 		a.recovery.done != nil || a.recovery.after != nil {
@@ -712,9 +722,16 @@ func (a *app) drawHelp() {
 		if width >= 44 {
 			add("Clic", "Abrir una foto o un sticker en concreto")
 		}
-		if p.graphics != nil {
+		if p.graphics != nil || a.openPhoto != nil {
 			add("1", "Ver al 100 % · Mover con las flechas")
 			add("0", "Ajustar a la ventana")
+		}
+		if a.openPhoto != nil {
+			if p.graphics == nil {
+				add("", "F4 muestra la foto en una ventana de WhatsCLI.")
+			} else {
+				add("V", "Abrir la foto ampliada en una ventana de WhatsCLI")
+			}
 		}
 	}
 	keyWidth = 14

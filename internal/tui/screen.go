@@ -159,7 +159,11 @@ type pixel struct {
 type painter struct {
 	screen tcell.Screen
 	palette
-	graphics            *kittyGraphics
+	graphics            *terminalGraphics
+	tty                 *imageTTY
+	protocol            imageProtocol
+	reports             <-chan terminalReport
+	probed              bool
 	width, height       int
 	frame, last, blank  []pixel
 	clusters, prevClust []string
@@ -168,20 +172,24 @@ type painter struct {
 	lastX, lastY        int
 }
 
-func supportsKittyGraphics() bool {
-	if os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
-		return false
-	}
-	term := os.Getenv("TERM")
-	return term == "xterm-kitty" || term == "xterm-ghostty" ||
-		os.Getenv("GHOSTTY_RESOURCES_DIR") != "" || os.Getenv("TERM_PROGRAM") == "WezTerm"
-}
-
 func newPainter(s tcell.Screen) *painter {
-	p := &painter{screen: s, palette: colors(s)}
-	if !p.monochrome && supportsKittyGraphics() {
-		if tty, ok := s.Tty(); ok && tty != nil {
-			p.graphics = &kittyGraphics{out: tty, syncUpdate: true}
+	p := &painter{screen: s, palette: colors(s), protocol: terminalProtocol()}
+	if tty, ok := s.Tty(); ok && tty != nil {
+		p.tty, _ = tty.(*imageTTY)
+		// The text palette and bitmap capabilities are independent. Some
+		// XTerm profiles advertise eight ANSI colors and full Sixel support.
+		if os.Getenv("NO_COLOR") == "" && p.protocol != textProtocol {
+			if p.tty != nil {
+				p.reports = p.tty.report
+			}
+			if p.protocol != autoProtocol {
+				p.graphics = &terminalGraphics{
+					out:        tty,
+					protocol:   p.protocol,
+					eraseBG:    p.eraseBackground(),
+					syncUpdate: p.protocol == kittyProtocol,
+				}
+			}
 		}
 	}
 	return p

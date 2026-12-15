@@ -25,7 +25,8 @@ type preview struct {
 	message       model.Message
 	image         *image.RGBA // text terminals
 	native        *terminalImage
-	file          []byte // original used to generate a native preview, reusable by F4
+	file          []byte      // attachment already downloaded for a preview, reusable by F4
+	limit         image.Point // resolution budget used for this inline decode
 	tile          imageTile
 	err           error
 	visible       bool
@@ -39,8 +40,16 @@ func (p *preview) ready() bool {
 }
 
 func (p *preview) needsUpgrade(cell image.Point) bool {
-	if !p.canUpgrade || p.upgradeFailed || p.native == nil {
+	if p.upgradeFailed || p.native == nil {
 		return false
+	}
+	if !p.canUpgrade {
+		// A terminal may report its Retina scale after the first frame,
+		// or the user may increase the font size. Reuse an existing file
+		// for a larger decode, without downloading it again on resize.
+		limit := thumbnailLimit(p.message.Kind, cell)
+		return len(p.file) > 0 && (limit.X > p.limit.X || limit.Y > p.limit.Y) &&
+			(p.native.size.X < p.tile.cols*cell.X || p.native.size.Y < p.tile.rows*cell.Y)
 	}
 	// Fetch an attachment only if the thumbnail provides less than 75%
 	// of the pixels needed along either axis of the visible tile.
@@ -52,6 +61,11 @@ type previewJobKey struct {
 	msgID   string
 	size    model.ImageSize
 	upgrade bool
+}
+
+func thumbnailLimit(kind string, cell image.Point) image.Point {
+	cols, rows := inlineBounds(kind, 48, 12)
+	return image.Pt(min(768, cols*cell.X), min(480, rows*cell.Y))
 }
 
 type previewJob struct {
@@ -166,6 +180,9 @@ func (c *previewCache) put(p *preview, cell image.Point, mono bool, maxHeight in
 	approx := len(p.file)
 	if p.native != nil {
 		approx += len(p.native.data)
+		if p.native.pixels != nil {
+			approx += len(p.native.pixels.Pix)
+		}
 	}
 	if p.image != nil {
 		approx += len(p.image.Pix)
@@ -270,6 +287,7 @@ func (a *app) hydrateHistoryPreviews() {
 }
 
 func (a *app) clearPreviews() {
+	a.closeWindow()
 	a.recovery.stop()
 	a.previews.cancel()
 	a.previewCache.clear()
@@ -334,6 +352,10 @@ func (a *app) loadVisiblePreview() {
 	if !a.display.ShowMedia {
 		return
 	}
+	if a.window != nil || h.detail.waitFocus && a.blurred && !a.hidden && a.interactive() {
+		l.cancel()
+		return
+	}
 	if !a.interactive() || a.hidden || a.blurred && a.maskOnBlur() {
 		a.clearPreviews()
 		return
@@ -351,7 +373,7 @@ func (a *app) loadVisiblePreview() {
 	}
 	if h.zoom != "" {
 		entry := h.previews[h.zoom]
-		if entry == nil || a.p.graphics == nil || h.detail.full != nil || h.detail.err != nil {
+		if entry == nil || h.detail.full != nil || h.detail.err != nil {
 			l.cancel()
 			return
 		}
@@ -499,6 +521,7 @@ func (a *app) loadImage(job *previewJob, file []byte) {
 	maxW := a.history.width
 	maxH := a.history.previewHeight
 	mono := a.history.monochrome
+	kitty := a.p.graphics != nil && a.p.graphics.protocol == kittyProtocol
 	source := l.source
 	l.jobs[job.key] = job
 	if job.network {
@@ -520,14 +543,14 @@ func (a *app) loadImage(job *previewJob, file []byte) {
 			}
 		}
 		if p.err == nil {
-			p.decode(ctx, data, job.size, cell, maxW, maxH, mono)
+			p.decode(ctx, data, job.size, cell, maxW, maxH, mono, kitty)
 			// A thumbnail can have the right file signature but still be
 			// truncated. Try the attachment once, under the same visibility
 			// and timeout limits as a message with no embedded thumbnail.
 			if data.Size == model.PreviewSize && data.CanDownload && !p.ready() && ctx.Err() == nil {
 				data, p.err = source.LoadImage(ctx, job.message, model.FullSize)
 				if p.err == nil {
-					p.decode(ctx, data, job.size, cell, maxW, maxH, mono)
+					p.decode(ctx, data, job.size, cell, maxW, maxH, mono, kitty)
 				}
 			}
 		}
@@ -535,9 +558,9 @@ func (a *app) loadImage(job *previewJob, file []byte) {
 	})
 }
 
-func (p *preview) decode(ctx context.Context, data model.ImageData, size model.ImageSize, cell image.Point, width, height int, mono bool) {
+func (p *preview) decode(ctx context.Context, data model.ImageData, size model.ImageSize, cell image.Point, width, height int, mono, kitty bool) {
 	if size == model.FullSize {
-		p.native = encodeTerminalImage(ctx, decodeImage(ctx, data.Bytes))
+		p.native = nativeImage(ctx, decodeImage(ctx, data.Bytes), kitty)
 	} else if cell == (image.Point{}) {
 		p.image = decodePreview(ctx, data.Bytes)
 		if p.image != nil && width > 0 && height > 0 {
@@ -546,18 +569,16 @@ func (p *preview) decode(ctx context.Context, data model.ImageData, size model.I
 			p.tile.resize(p, cols, rows, mono)
 		}
 	} else {
-		// Keep enough pixels for the largest inline placement at this
-		// font size. Retain only the encoded thumbnail, not its raster.
-		cols, rows := inlineBounds(p.message.Kind, 48, 12)
-		limit := image.Pt(min(768, cols*cell.X), min(480, rows*cell.Y))
-		if img, opaque := decodeThumbnailMeta(ctx, data.Bytes, limit); img != nil {
-			p.native = encodeTerminalImageHint(ctx, img, opaque)
+		// Keep enough pixels for the largest inline placement at this font size.
+		p.limit = thumbnailLimit(p.message.Kind, cell)
+		if img, opaque := decodeThumbnailMeta(ctx, data.Bytes, p.limit); img != nil {
+			p.native = nativeImageHint(ctx, img, kitty, opaque)
 		}
 		p.canUpgrade = data.Size == model.PreviewSize && data.CanDownload
 	}
 	if !p.ready() {
 		p.err = model.ErrInvalid
-	} else if p.native != nil && data.Size == model.FullSize {
+	} else if data.Size == model.FullSize {
 		p.file = data.Bytes
 	}
 }
@@ -591,6 +612,7 @@ func (a *app) previewReady(r previewResult) bool {
 	if r.job.size == model.FullSize {
 		if current := h.previews[h.zoom]; current != nil && sameImage(current.message, m) {
 			h.detail.full, h.detail.err = r.native, r.err
+			h.zoomTile = imageTile{}
 			// F4 may have won the race with a pending inline improvement.
 			// Reuse its download when returning to the chat.
 			if r.err == nil {
@@ -619,7 +641,7 @@ func (a *app) previewReady(r previewResult) bool {
 			return true
 		}
 		// Replace only the pixels. Keep the same rows and reading position.
-		entry.native, entry.canUpgrade = r.native, false
+		entry.native, entry.limit, entry.canUpgrade = r.native, r.limit, false
 		h.keepFile(entry, r.file, &l.useClock)
 		return true
 	}

@@ -71,7 +71,7 @@ func TestPhoneRecoveryOnScroll(t *testing.T) {
 	a.ctx = ctx
 	t.Cleanup(a.wg.Wait)
 	tty := &testTTY{window: tcell.WindowSize{Width: 96, Height: 23, PixelWidth: 864, PixelHeight: 460}}
-	a.p.graphics = &kittyGraphics{out: tty}
+	a.p.graphics = &terminalGraphics{out: tty}
 	refresh(t, a)
 	press(a, tcell.KeyEnter)
 	typeText(a, "borrador")

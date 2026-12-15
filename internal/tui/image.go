@@ -49,6 +49,39 @@ func decodeImage(ctx context.Context, data []byte) image.Image {
 	return src
 }
 
+func nativeImage(ctx context.Context, src image.Image, kitty bool) *terminalImage {
+	return nativeImageHint(ctx, src, kitty, false)
+}
+
+func nativeImageHint(ctx context.Context, src image.Image, kitty, knownOpaque bool) *terminalImage {
+	if src == nil || ctx.Err() != nil {
+		return nil
+	}
+	if kitty {
+		return encodeTerminalImageHint(ctx, src, knownOpaque)
+	}
+	rgba, ok := src.(*image.RGBA)
+	if !ok {
+		rgba = image.NewRGBA(src.Bounds())
+		switch s := src.(type) {
+		case *image.YCbCr:
+			if !ycbcrToRGBA(ctx, rgba, s) {
+				return nil
+			}
+		case *image.NYCbCrA:
+			if !nycbcraToPremulRGBA(ctx, rgba, s) {
+				return nil
+			}
+		default:
+			draw.Draw(rgba, rgba.Rect, src, src.Bounds().Min, draw.Src)
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return &terminalImage{size: rgba.Rect.Size(), pixels: rgba}
+}
+
 func decodePreview(ctx context.Context, data []byte) *image.RGBA {
 	img, _ := decodeThumbnailMeta(ctx, data, image.Pt(192, 144))
 	return img
@@ -676,6 +709,7 @@ type imageTile struct {
 	cols, rows int
 	mono       bool
 	cells      []pixel
+	crop       image.Rectangle
 }
 
 func (t *imageTile) measure(entry *preview, cols, rows int) (int, int) {
@@ -687,31 +721,40 @@ func (t *imageTile) measure(entry *preview, cols, rows int) (int, int) {
 
 func (t *imageTile) resize(entry *preview, cols, rows int, mono bool) {
 	src := entry.image
-	srcW, srcH := src.Rect.Dx(), src.Rect.Dy()
-	w, h := fitImage(srcW, srcH, cols, rows*2)
-	h = (h + 1) / 2
-	if t.cols == w && t.rows == h && t.mono == mono && len(t.cells) == w*h {
+	t.scale(src, src.Rect, cols, rows, mono)
+}
+
+func (t *imageTile) scale(src *image.RGBA, crop image.Rectangle, cols, rows int, mono bool) {
+	srcW, srcH := crop.Dx(), crop.Dy()
+	if srcW <= 0 || srcH <= 0 {
 		return
 	}
-	t.cols, t.rows, t.mono = w, h, mono
+	w, h := fitImage(srcW, srcH, cols, rows*2)
+	h = (h + 1) / 2
+	if t.cols == w && t.rows == h && t.crop == crop && t.mono == mono && len(t.cells) == w*h {
+		return
+	}
+	t.cols, t.rows, t.crop, t.mono = w, h, crop, mono
 	need := w * h
 	if cap(t.cells) >= need {
 		t.cells = t.cells[:need]
 	} else {
 		t.cells = make([]pixel, need)
 	}
-	// Fused zero-intermediate-RGBA integer area/bilinear sampling directly
-	// into t.cells.
+	// Fused zero-intermediate-RGBA integer area/box sampling directly into
+	// t.cells.
 	dstH := h * 2
 	pix := src.Pix
 	stride := src.Stride
+	baseX := crop.Min.X - src.Rect.Min.X
+	baseY := crop.Min.Y - src.Rect.Min.Y
 	const ramp = " .:-=+*#%@"
 
 	sample := func(dx, dy int) color.RGBA {
-		x0 := dx * srcW / w
-		x1 := max(x0+1, (dx+1)*srcW/w)
-		y0 := dy * srcH / dstH
-		y1 := max(y0+1, (dy+1)*srcH/dstH)
+		x0 := baseX + dx*srcW/w
+		x1 := max(x0+1, baseX+(dx+1)*srcW/w)
+		y0 := baseY + dy*srcH/dstH
+		y1 := max(y0+1, baseY+(dy+1)*srcH/dstH)
 		if x1-x0 == 1 && y1-y0 == 1 {
 			o := y0*stride + x0*4
 			return color.RGBA{R: pix[o], G: pix[o+1], B: pix[o+2], A: pix[o+3]}

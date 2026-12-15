@@ -42,9 +42,22 @@ func TestEnlargeImageAndReturnToDraft(t *testing.T) {
 	typeText(a, "ignorar")
 	press(a, tcell.KeyLeft)
 	a.draw()
+	finishPreviews(t, a)
 	if h.zoom != photo.id || !strings.Contains(painted(screen), "1 / 2") || a.previews.busy || a.marking != "" {
 		t.Fatal("unexpected work while changing images")
 	}
+	if h.detail.full == nil || h.detail.full.pixels == nil || !strings.Contains(painted(screen), "1536 × 1024") {
+		t.Fatal("F4 did not load the original attachment in a text terminal")
+	}
+	typeText(a, "1")
+	a.draw()
+	start := h.detail.start
+	press(a, tcell.KeyRight)
+	a.draw()
+	if !h.detail.actual || h.detail.start.X <= start.X || h.zoom != photo.id {
+		t.Fatal("cannot inspect the pixels of the original photo")
+	}
+	typeText(a, "0")
 	press(a, tcell.KeyRight, tcell.KeyEnter)
 	a.draw()
 	if h.zoom != "" || h.zoomTile.cells != nil || h.scroll != 1 || a.focus != composer || a.draft().value != "conservar" || len(api.requests) != 0 {

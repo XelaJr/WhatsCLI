@@ -355,7 +355,7 @@ func TestNativeMediaFollowsFrameLifecycle(t *testing.T) {
 	// Offline, each embedded preview is transmitted exactly once.
 	a.status.Online, a.status.Synced = false, false
 	var out bytes.Buffer
-	a.p.graphics = &kittyGraphics{out: &out}
+	a.p.graphics = &terminalGraphics{out: &out}
 	press(a, tcell.KeyF2)
 	a.draw()
 	finishPreviews(t, a)

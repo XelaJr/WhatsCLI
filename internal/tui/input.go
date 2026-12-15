@@ -20,11 +20,12 @@ type paste struct {
 func (a *app) event(ev tcell.Event) bool {
 	switch ev := ev.(type) {
 	case *tcell.EventResize:
-		// tcell already invalidates text on resize. Avoid triggering a full
-		// Screen.Sync() clear-screen redraw on resize, and only refresh Kitty
-		// placements / cell metrics.
+		a.p.probed = false
+		// tcell already invalidates text on resize. Sync also erases
+		// Kitty's image IDs, so just replace their placements here.
 		if g := a.p.graphics; g != nil {
 			g.resized = true
+			g.hasCell = false
 		}
 	case *tcell.EventFocus:
 		wasBlurred := a.blurred
@@ -34,6 +35,9 @@ func (a *app) event(ev tcell.Event) bool {
 		}
 		if !a.blurred && wasBlurred && a.maskOnBlur() {
 			a.reveal()
+		}
+		if !a.blurred {
+			a.history.detail.waitFocus = false
 		}
 	case *tcell.EventPaste:
 		if ev.Start() {
@@ -137,6 +141,17 @@ func (a *app) key(ev *tcell.EventKey) bool {
 		return false
 	}
 	if a.history.zoom != "" {
+		if k == tcell.KeyRune && (ev.Rune() == '1' || ev.Rune() == '+' || ev.Rune() == '=') &&
+			a.virtualPixels() && !a.history.detail.windowFailed {
+			a.history.detail.actual = true
+			a.history.detail.windowRequested = true
+			return false
+		}
+		if k == tcell.KeyRune && (ev.Rune() == 'v' || ev.Rune() == 'V') && a.openPhoto != nil {
+			a.history.detail.windowRequested = true
+			a.history.detail.windowFailed = false
+			return false
+		}
 		a.history.imageKey(ev)
 		return false
 	}

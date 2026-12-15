@@ -17,12 +17,13 @@ type imageArea struct {
 }
 
 type imageDetail struct {
-	full     *terminalImage
-	err      error
-	actual   bool
-	start    image.Point // top-left source pixel at 100 %
-	limit    image.Point
-	viewport image.Point
+	full                                     *terminalImage
+	err                                      error
+	actual                                   bool
+	start                                    image.Point // top-left source pixel at 100 %
+	limit                                    image.Point
+	viewport                                 image.Point
+	windowRequested, windowFailed, waitFocus bool
 }
 
 func (d *imageDetail) setActual(on bool) {
@@ -159,27 +160,48 @@ func (a *app) drawZoom(now time.Time) bool {
 		a.drawNativeImage(entry)
 	} else {
 		t := &h.zoomTile
-		t.resize(entry, min(192, w-2), min(72, height-5), p.monochrome)
+		label := d.loadingLabel()
+		if d.full != nil && d.full.pixels != nil {
+			// A text cell represents two vertical samples. Always resample
+			// the attachment itself and allow inspecting any original pixel.
+			pos := d.position(d.full, image.Pt(1, 2), image.Pt(w-2, height-5))
+			t.scale(d.full.pixels, pos.crop, w-2, height-5, p.monochrome)
+			mode := "Texto"
+			if d.windowFailed {
+				mode = "Sin ventana · V Reintentar"
+			}
+			if d.actual {
+				mode = "Detalle por píxeles"
+			}
+			label = fmt.Sprintf("%d × %d · %s", d.full.size.X, d.full.size.Y, mode)
+		} else {
+			t.resize(entry, w-2, height-5, p.monochrome)
+		}
 		x, y := (w-t.cols)/2, 2+(height-5-t.rows)/2
 		for row := range t.rows {
 			p.imageRow(x, y+row, entry, t, row)
 		}
-		label := " Vista previa en texto "
-		if w >= 56 {
-			label = " Vista en texto · Resolución completa en Kitty "
-		}
-		p.put(2, height-2, w-4, label, p.muted)
+		p.put(2, height-2, w-4, " "+elide(label, w-6)+" ", p.muted)
 	}
 	p.center(height-3, elide(plain(entry.message.Text, false), w-2), p.muted)
 	pos := p.hintsFrom(1, height-1, "Esc Volver")
+	if a.openPhoto != nil && (p.graphics != nil || d.windowFailed) {
+		pos = p.hintsFrom(pos, height-1, "V Ventana")
+	}
 	if d.actual {
 		pos = p.hintsFrom(pos, height-1, "0 Ajustar", "←↑↓→ Mover")
 		if len(items) > 1 {
 			pos = p.hintsFrom(pos, height-1, "RePág/AvPág Cambiar")
 		}
 	} else {
-		if d.full != nil && d.limit != (image.Point{}) {
-			pos = p.hintsFrom(pos, height-1, "1 Ver al 100 %")
+		if d.full != nil && (d.limit != (image.Point{}) || a.virtualPixels()) {
+			hint := "1 Ver al 100 %"
+			if p.graphics == nil {
+				hint = "1 Detalle"
+			} else if a.virtualPixels() && !d.windowFailed {
+				hint = "1 100 % en ventana"
+			}
+			pos = p.hintsFrom(pos, height-1, hint)
 		}
 		if len(items) > 1 {
 			pos = p.hintsFrom(pos, height-1, "←→ Cambiar")
@@ -189,32 +211,45 @@ func (a *app) drawZoom(now time.Time) bool {
 	return true
 }
 
+func (d *imageDetail) loadingLabel() string {
+	switch {
+	case errors.Is(d.err, model.ErrOffline):
+		return "Miniatura · Sin conexión"
+	case errors.Is(d.err, model.ErrSyncing):
+		return "Miniatura · Sincronizando…"
+	case d.err != nil:
+		return "Solo miniatura · Ctrl+L para reintentar"
+	default:
+		return "Cargando imagen…"
+	}
+}
+
 func (a *app) drawNativeImage(entry *preview) {
 	p, d := a.p, &a.history.detail
 	g := p.graphics
 	pic := d.full
-	label, style := "Cargando imagen…", p.muted
+	label, style := d.loadingLabel(), p.muted
 	if pic == nil {
 		pic = entry.native
-		switch {
-		case errors.Is(d.err, model.ErrOffline):
-			label = "Miniatura · Sin conexión"
-		case errors.Is(d.err, model.ErrSyncing):
-			label = "Miniatura · Sincronizando…"
-		case d.err != nil:
-			label = "Solo miniatura · Ctrl+L para reintentar"
-		}
 	}
 	cell := g.cellSize()
 	pos := d.position(pic, cell, image.Pt(p.width-2, p.height-5))
 	pos.ephemeral = pic == d.full
 	g.next = append(g.next, pos)
-	if d.full != nil && g.upload == nil && (len(pic.data) <= burstBytes || len(g.last) > 0 && g.last[0].src == pic) {
+	ready := g.protocol == kittyProtocol && len(pic.data) <= burstBytes ||
+		len(g.last) > 0 && g.last[0].src == pic && (g.protocol == kittyProtocol || g.last[0].id == paintedRaster)
+	if d.full != nil && g.upload == nil && g.render == nil && ready {
 		scale := "Ajustada"
 		if pos.cols == 0 {
 			scale = "100 %"
+			if a.virtualPixels() {
+				scale = "Sixel"
+			}
 		}
 		label, style = fmt.Sprintf("%d × %d · %s", pic.size.X, pic.size.Y, scale), p.accent
+		if d.windowFailed {
+			label += " · Sin ventana · V Reintentar"
+		}
 	}
 	p.put(2, p.height-2, p.width-4, " "+elide(label, p.width-6)+" ", style)
 }

@@ -23,10 +23,11 @@ import (
 // eliminates the need for plaintext files, even for full-size photographs.
 // https://sw.kovidgoyal.net/kitty/graphics-protocol/
 type terminalImage struct {
-	size image.Point
-	data []byte
-	rgb  bool // packed RGB24 (f=24) for local opaque photos
-	rgba bool // packed RGBA32 (f=32) for local large transparent images
+	size   image.Point
+	data   []byte
+	rgb    bool        // packed RGB24 (f=24) for local opaque photos
+	rgba   bool        // packed RGBA32 (f=32) for local large transparent images
+	pixels *image.RGBA // decoded source for cell, Sixel and iTerm2 renderers
 }
 
 type imageBuffer struct {
@@ -424,6 +425,7 @@ func fastEncodePNGNRGBA(ctx context.Context, w, h int, pix []byte, stride int) [
 type placement struct {
 	src              *terminalImage
 	id               uint32
+	cell             image.Point // measured cell at the time of a raster placement
 	x, y, cols, rows int
 	first, total     int // visible rows of a thumbnail in the conversation
 	crop             image.Rectangle
@@ -433,14 +435,19 @@ type placement struct {
 
 const maxResidentKittyImages = 24
 
-type kittyGraphics struct {
+type terminalGraphics struct {
 	out           io.Writer
+	protocol      imageProtocol
+	eraseBG       string
+	reported      image.Point
+	render        *rasterJob
+	workers       sync.WaitGroup
 	last, next    []placement
 	upload        *transmission
 	resized       bool
 	keepHidden    bool // allow keeping off-screen inline thumbnails in terminal GPU cache (d=i)
 	purgeNext     bool // force full d=I purge on next removeHidden (lock, delete, expire, clear)
-	syncUpdate    bool // wrap real terminal frames with CSI ? 2026 h/l
+	syncUpdate    bool // wrap real Kitty terminal frames with CSI ? 2026 h/l
 	cachedCell    image.Point
 	hasCell       bool
 	cmdBuf        []byte
@@ -449,26 +456,39 @@ type kittyGraphics struct {
 	residentOrder []*terminalImage
 }
 
-func (g *kittyGraphics) cellSize() image.Point {
-	if g.hasCell && !g.resized {
-		return g.cachedCell
+func (g *terminalGraphics) cellSize() image.Point {
+	if g.reported != (image.Point{}) {
+		return g.reported
 	}
-	if tty, ok := g.out.(interface {
-		WindowSize() (tcell.WindowSize, error)
-	}); ok {
-		if ws, err := tty.WindowSize(); err == nil && ws.Width > 0 && ws.Height > 0 {
-			w, h := ws.CellDimensions()
-			if w > 0 && h > 0 {
-				g.cachedCell, g.hasCell = image.Pt(w, h), true
-				return g.cachedCell
+	var cell image.Point
+	if g.hasCell && !g.resized {
+		cell = g.cachedCell
+	} else {
+		if tty, ok := g.out.(interface {
+			WindowSize() (tcell.WindowSize, error)
+		}); ok {
+			if ws, err := tty.WindowSize(); err == nil && ws.Width > 0 && ws.Height > 0 {
+				w, h := ws.CellDimensions()
+				if w > 0 && h > 0 && w <= 128 && h <= 256 {
+					cell = image.Pt(w, h)
+				}
 			}
 		}
+		g.cachedCell, g.hasCell = cell, true
 	}
-	g.cachedCell, g.hasCell = image.Point{}, true
+	if cell != (image.Point{}) {
+		return cell
+	}
+	if g.protocol == sixelProtocol && os.Getenv("WT_SESSION") != "" {
+		return image.Pt(10, 20)
+	}
+	if g.protocol != kittyProtocol {
+		return image.Pt(8, 16)
+	}
 	return image.Point{}
 }
 
-func (g *kittyGraphics) row(src *terminalImage, x, y, cols, total, line int) {
+func (g *terminalGraphics) row(src *terminalImage, x, y, cols, total, line int) {
 	if n := len(g.next); n != 0 && g.next[n-1].src == src {
 		g.next[n-1].rows++
 		return
@@ -486,7 +506,7 @@ func appendKittyDelete(buf []byte, freeData bool, id uint32) []byte {
 	return append(buf, ",q=2\x1b\\"...)
 }
 
-func (g *kittyGraphics) storeResident(src *terminalImage, id uint32) []byte {
+func (g *terminalGraphics) storeResident(src *terminalImage, id uint32) []byte {
 	if g.resident == nil {
 		g.resident = make(map[*terminalImage]uint32, maxResidentKittyImages)
 	}
@@ -506,7 +526,7 @@ func (g *kittyGraphics) storeResident(src *terminalImage, id uint32) []byte {
 	return g.cmdBuf
 }
 
-func (g *kittyGraphics) takeResident(src *terminalImage) uint32 {
+func (g *terminalGraphics) takeResident(src *terminalImage) uint32 {
 	if len(g.resident) == 0 {
 		return 0
 	}
@@ -524,7 +544,7 @@ func (g *kittyGraphics) takeResident(src *terminalImage) uint32 {
 	return id
 }
 
-func (g *kittyGraphics) purgeResident() {
+func (g *terminalGraphics) purgeResident() {
 	if len(g.residentOrder) == 0 {
 		return
 	}
@@ -540,7 +560,11 @@ func (g *kittyGraphics) purgeResident() {
 // Delete placements AND their pixel data before painting a privacy screen.
 // Only touch this instance's images. A terminal sync can discard graphics
 // independently of the text, so force a fresh transmission on sync.
-func (g *kittyGraphics) removeHidden(sync bool) {
+func (g *terminalGraphics) removeHidden(sync bool) {
+	if g.protocol != kittyProtocol {
+		g.removeRaster(sync || g.resized)
+		return
+	}
 	g.cmdBuf = g.cmdBuf[:0]
 	keepCache := !sync && g.keepHidden && !g.purgeNext
 	g.purgeNext = false
@@ -585,7 +609,7 @@ func (g *kittyGraphics) removeHidden(sync bool) {
 	}
 }
 
-func (g *kittyGraphics) findLast(id uint32) (placement, bool) {
+func (g *terminalGraphics) findLast(id uint32) (placement, bool) {
 	for _, prev := range g.last {
 		if prev.id == id {
 			return prev, true
@@ -594,7 +618,11 @@ func (g *kittyGraphics) findLast(id uint32) (placement, bool) {
 	return placement{}, false
 }
 
-func (g *kittyGraphics) show() {
+func (g *terminalGraphics) show() {
+	if g.protocol != kittyProtocol {
+		g.showRaster()
+		return
+	}
 	g.cmdBuf = g.cmdBuf[:0]
 	for i := range g.next {
 		cur := &g.next[i]
@@ -639,12 +667,12 @@ func (g *kittyGraphics) show() {
 	g.resized = false
 }
 
-func samePlacement(g *kittyGraphics, cur *placement) bool {
+func samePlacement(g *terminalGraphics, cur *placement) bool {
 	prev, ok := g.findLast(cur.id)
 	return ok && prev == *cur
 }
 
-func (g *kittyGraphics) appendPlace(cur *placement) {
+func (g *terminalGraphics) appendPlace(cur *placement) {
 	crop := cur.crop
 	if cur.total > 0 {
 		// Scroll by replacing the placement without retransmitting the image.
@@ -683,7 +711,7 @@ func (g *kittyGraphics) appendPlace(cur *placement) {
 	g.cmdBuf = append(cmd, "\x1b\\\x1b8"...)
 }
 
-func (g *kittyGraphics) place(cur *placement) {
+func (g *terminalGraphics) place(cur *placement) {
 	g.cmdBuf = g.cmdBuf[:0]
 	g.appendPlace(cur)
 	_, _ = g.out.Write(g.cmdBuf)
@@ -766,11 +794,11 @@ func (tx *transmission) writeWithBuf(out io.Writer, budget int, scratch *[]byte)
 	return nil
 }
 
-func (g *kittyGraphics) advance() error {
+func (g *terminalGraphics) advance() error {
 	return g.advanceBudget(burstBytes)
 }
 
-func (g *kittyGraphics) advanceBatch() error {
+func (g *terminalGraphics) advanceBatch() error {
 	budget := burstBytes
 	if !isRemoteTTY() {
 		// On a local terminal PTY, writing 384 KiB (~512 KiB base64) in one
@@ -780,7 +808,7 @@ func (g *kittyGraphics) advanceBatch() error {
 	return g.advanceBudget(budget)
 }
 
-func (g *kittyGraphics) advanceBudget(budget int) error {
+func (g *terminalGraphics) advanceBudget(budget int) error {
 	tx := g.upload
 	if err := tx.writeWithBuf(g.out, budget, &g.txBuf); err != nil {
 		return err

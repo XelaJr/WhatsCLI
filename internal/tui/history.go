@@ -620,7 +620,8 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 	cell := h.previewCell
 	if p.graphics == nil || previewHeight == 0 {
 		cell = image.Point{}
-	} else if cell == (image.Point{}) || p.graphics.resized {
+	} else if cell == (image.Point{}) || p.graphics.resized ||
+		p.graphics.reported != (image.Point{}) && p.graphics.reported != cell {
 		cell = p.graphics.cellSize()
 		if cell == (image.Point{}) {
 			cell = image.Pt(10, 20)
@@ -769,6 +770,11 @@ func (a *app) scrollHint(x, y, width int, style styleID) {
 		left = p.put(left, y, 18, " F2 Ocultar fotos ", p.accent) + 1
 	}
 	if len(a.history.shown) != 0 && left+12 <= right {
+		const windowHint = " F4 Ampliar en ventana "
+		if p.graphics == nil && a.openPhoto != nil && left+len(windowHint) <= right {
+			p.put(left, y, len(windowHint), windowHint, p.accent)
+			return
+		}
 		p.put(left, y, 12, " F4 Ampliar ", p.accent)
 	}
 }

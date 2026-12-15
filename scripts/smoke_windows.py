@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -53,15 +54,30 @@ def checked(result):
 
 
 class Terminal:
-    def __init__(self, process, writer, reader):
+    def __init__(self, process, writer, reader, graphics):
         self.process, self.writer = process, writer
         self.chunks = queue.Queue()
         self.pending = b""
+        self.sixel = threading.Event()
 
         # ConPTY can write a final frame during close. Always drain concurrently.
         def drain():
+            tail = b""
             try:
                 while data := os.read(reader, 65536):
+                    if graphics:
+                        # Modern ConPTY negotiates DA1 with the frontend as
+                        # soon as it starts, before the shell or app is ready.
+                        buf = tail + data
+                        for query in re.finditer(rb"\x1b\[(0?c|16t|14t)", buf):
+                            if query.end() > len(tail):
+                                self.send({
+                                    b"16t": "\x1b[6;20;10t",
+                                    b"14t": "\x1b[4;720;1100t",
+                                }.get(query[1], "\x1b[?61;4;6;7;14;21;22;23;24;28;32;42c"))
+                        if re.search(rb"\x1bP[0-9;]*q", buf):
+                            self.sixel.set()
+                        tail = buf[-32:]
                     self.chunks.put(data)
             except OSError:
                 pass
@@ -87,7 +103,9 @@ class Terminal:
             try:
                 data = self.chunks.get(timeout=max(0, until - time.monotonic()))
             except queue.Empty:
-                raise TimeoutError(f"ConPTY did not display {marker!r}") from None
+                states = [s for s in ("Texto", "Detalle", "xeles", "Mover", "Ajust", "Ampliar", "Volver", "Cargando")
+                          if s.encode() in text]
+                raise TimeoutError(f"ConPTY did not display {marker!r}, saw {states} in {len(text)} bytes") from None
             if data is None:
                 raise RuntimeError(f"Process exited before displaying {marker!r}")
             self.pending = self.pending[-65536:] + data
@@ -101,7 +119,7 @@ class Terminal:
 
 
 @contextmanager
-def console(args):
+def console(args, modern=None):
     import msvcrt
 
     with ExitStack() as cleanup:
@@ -113,12 +131,17 @@ def console(args):
         proc = ProcessInfo()
         try:
             # COORD is two packed int16 fields. ConPTY requires synchronous handles.
-            result = kernel.CreatePseudoConsole(
+            create, close = kernel.CreatePseudoConsole, kernel.ClosePseudoConsole
+            if modern:
+                create, close = modern.ConptyCreatePseudoConsole, modern.ConptyClosePseudoConsole
+                create.argtypes, close.argtypes = kernel.CreatePseudoConsole.argtypes, kernel.ClosePseudoConsole.argtypes
+                close.restype = None
+            result = create(
                 110 | (36 << 16), msvcrt.get_osfhandle(source), msvcrt.get_osfhandle(sink), 0, c.byref(pty),
             )
             if result:
                 raise OSError(f"CreatePseudoConsole failed: {result:#x}")
-            cleanup.callback(kernel.ClosePseudoConsole, pty)
+            cleanup.callback(close, pty)
             size = c.c_size_t()
             kernel.InitializeProcThreadAttributeList(None, 1, 0, c.byref(size))
             attributes = c.create_string_buffer(size.value)
@@ -130,26 +153,39 @@ def console(args):
             # https://github.com/microsoft/terminal/issues/11276
             si = StartupInfoEx(cb=c.sizeof(StartupInfoEx), flags=subprocess.STARTF_USESTDHANDLES,
                                attributes=c.addressof(attributes))
-            command = c.create_unicode_buffer(subprocess.list2cmdline([str(a) for a in args]))
-            checked(kernel.CreateProcessW(str(BINARY), command, None, None, False, 0x80000,
+            if Path(args[0]).name.lower() == "cmd.exe":
+                # With /s /c, CMD removes the first and last double quote.
+                line = subprocess.list2cmdline(args[:-1]) + ' "' + args[-1] + '"'
+            else:
+                line = subprocess.list2cmdline(args)
+            command = c.create_unicode_buffer(line)
+            checked(kernel.CreateProcessW(str(args[0]), command, None, None, False, 0x80000,
                                           None, None, c.byref(si), c.byref(proc)))
             kernel.CloseHandle(proc.thread)
             cleanup.callback(kernel.CloseHandle, proc.process)
         finally:
             os.close(source)
             os.close(sink)
-        terminal = Terminal(proc.process, writer, reader)
+        terminal = Terminal(proc.process, writer, reader, modern is not None)
         try:
             yield terminal
         finally:
             if kernel.WaitForSingleObject(proc.process, 0) != 0:
-                kernel.TerminateProcess(proc.process, 1)
-                kernel.WaitForSingleObject(proc.process, 5000)
+                # The child may be running under a shell. Let it release
+                # its demo lock before terminating an unresponsive shell.
+                try:
+                    terminal.send("\x03")
+                except OSError:
+                    pass
+                if kernel.WaitForSingleObject(proc.process, 3000) != 0:
+                    kernel.TerminateProcess(proc.process, 1)
+                    kernel.WaitForSingleObject(proc.process, 5000)
     terminal.thread.join(timeout=5)
 
 
 def run(directory):
     base = [BINARY, "--demo", "--data-dir", directory]
+    os.environ["WHATSCLI_GRAPHICS"] = "text"
     with console([*base, "--share-send"]) as term:
         term.expect("Clara")
         term.send("\r")
@@ -175,6 +211,10 @@ def run(directory):
         assert hits[0]["text"] == "TerminalAncla\nCafé ñ\n\nPegadoLinea", hits[0]["text"]
         term.send("\x1bOQ")  # F2
         term.expect("Ampliar")
+        term.send("\x1bOS")  # F4, including the original file in a text-only console
+        term.expect("1263")
+        term.send("\x1bOS")
+        term.expect("Clara")
         term.send("\x1bOR")  # F3
         term.expect("Visible sin foco")
         term.send("\x1bOQ")
@@ -194,8 +234,46 @@ def run(directory):
     assert not list(profile.iterdir())
 
 
+def shell_photos(modern=None):
+    # The inbox console on older Windows versions filters Sixel. Exercise
+    # text there and verify real graphics output with Microsoft's new host.
+    # Disable the separate local window, tested by smoke_window.py.
+    mode = "auto" if modern else "text"
+    os.environ.update(WHATSCLI_GRAPHICS=mode, WHATSCLI_TEST_EXE=str(BINARY),
+                      SSH_TTY="conpty-smoke", WT_SESSION="test")
+    for key in ("NO_COLOR", "TERM", "TERM_PROGRAM", "KONSOLE_VERSION", "TMUX", "STY"):
+        os.environ.pop(key, None)
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    shells = [
+        [system / "cmd.exe", "/d", "/s", "/c", '"%WHATSCLI_TEST_EXE%" --demo --data-dir "%WHATSCLI_HOME%"'],
+        [system / "WindowsPowerShell" / "v1.0" / "powershell.exe", "-NoProfile", "-NonInteractive",
+         "-Command", "& $env:WHATSCLI_TEST_EXE --demo --data-dir $env:WHATSCLI_HOME"],
+    ]
+    for args in shells:
+        print(f"Testing photos with {args[0].name} ({mode})", flush=True)
+        with console(args, modern) as term:
+            term.expect("Clara")
+            term.send("\r")
+            term.expect("Enviar")
+            term.send("\x1bOQ")
+            term.expect("Ampliar")
+            if modern and not term.sixel.wait(10):
+                raise TimeoutError("No inline Sixel image reached the frontend")
+            term.send("\x1bOS")
+            term.expect("Ajustada" if modern else "Texto")
+            term.send("1")
+            term.expect("Mover" if modern else "xeles")
+            term.send("\x10")
+            term.expect("volver")
+            term.send("\x03")
+            term.wait(0)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="wc-") as directory:
         os.environ["WHATSCLI_HOME"] = os.environ["TMP"] = os.environ["TEMP"] = directory
         run(directory)
-    print("OK - ConPTY, paste, media, screen privacy, explicit send, hidden input and Ctrl+C")
+        if len(sys.argv) > 2:
+            shell_photos(c.WinDLL(str(Path(sys.argv[2]).resolve()), use_last_error=True))
+        shell_photos()
+    print("OK - CMD, PowerShell, ConPTY, paste, full photos, zoom, privacy, send, hidden input and Ctrl+C")

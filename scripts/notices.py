@@ -40,7 +40,7 @@ def generate(vendor):
         groups.setdefault(text(goroot / name), []).append("Go · " + name)
     for module, version in modules:
         folder = vendor / module
-        if not any(p.is_file() for p in folder.glob("LICENSE*")):
+        if not any(p.is_file() and p.name.upper().startswith("LICENSE") for p in folder.iterdir()):
             raise SystemExit(f"Falta la licencia de {module}.")
         for path in sorted(folder.rglob("*")):
             if path.is_file() and path.name.upper().startswith(
