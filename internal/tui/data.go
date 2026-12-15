@@ -94,7 +94,9 @@ func (a *app) messageQuery() model.MessageQuery {
 func (a *app) fetch() {
 	s := snapshot{fields: a.want, chatQueries: a.chatQueries(), query: a.messageQuery(), generation: a.generation}
 	a.want, a.reading = 0, true
-	if a.opts.LoginOnly || a.obscured() {
+	// Continue to observe revocations and deletions while our own desktop
+	// viewer has focus. The hidden terminal still never marks a message read.
+	if a.opts.LoginOnly || a.obscured() && a.window == nil {
 		s.fields = connection
 	}
 	a.wg.Go(func() {
@@ -172,7 +174,7 @@ func (a *app) apply(s snapshot) {
 		a.revalidating = false
 		return
 	}
-	if a.obscured() {
+	if a.obscured() && a.window == nil {
 		return
 	}
 	if a.revalidating {

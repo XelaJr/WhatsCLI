@@ -43,6 +43,24 @@ func decodeImage(ctx context.Context, data []byte) image.Image {
 	return src
 }
 
+func nativeImage(ctx context.Context, src image.Image, kitty bool) *terminalImage {
+	if src == nil || ctx.Err() != nil {
+		return nil
+	}
+	if kitty {
+		return encodeTerminalImage(ctx, src)
+	}
+	rgba, ok := src.(*image.RGBA)
+	if !ok {
+		rgba = image.NewRGBA(src.Bounds())
+		draw.Draw(rgba, rgba.Rect, src, src.Bounds().Min, draw.Src)
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return &terminalImage{size: rgba.Rect.Size(), pixels: rgba}
+}
+
 func decodePreview(ctx context.Context, data []byte) *image.RGBA {
 	return decodeThumbnail(ctx, data, image.Pt(192, 144))
 }
@@ -126,19 +144,24 @@ func fitImage(w, h, maxW, maxH int) (int, int) {
 type imageTile struct {
 	cols, rows int
 	cells      []pixel
+	crop       image.Rectangle
 }
 
 func (t *imageTile) resize(entry *preview, cols, rows int, mono bool) {
 	src := entry.image
-	w, h := fitImage(src.Rect.Dx(), src.Rect.Dy(), cols, rows*2)
+	t.scale(src, src.Rect, cols, rows, mono)
+}
+
+func (t *imageTile) scale(src *image.RGBA, crop image.Rectangle, cols, rows int, mono bool) {
+	w, h := fitImage(crop.Dx(), crop.Dy(), cols, rows*2)
 	h = (h + 1) / 2
-	if t.cols == w && t.rows == h {
+	if t.cols == w && t.rows == h && t.crop == crop {
 		return
 	}
-	t.cols, t.rows = w, h
+	t.cols, t.rows, t.crop = w, h, crop
 	t.cells = make([]pixel, w*h)
 	dst := image.NewRGBA(image.Rect(0, 0, w, h*2))
-	draw.BiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	draw.BiLinear.Scale(dst, dst.Bounds(), src, crop, draw.Src, nil)
 	for y := range h {
 		for x := range w {
 			upper, lower := dst.RGBAAt(x, 2*y), dst.RGBAAt(x, 2*y+1)

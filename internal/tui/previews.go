@@ -14,7 +14,7 @@ type preview struct {
 	message       model.Message
 	image         *image.RGBA // text terminals
 	native        *terminalImage
-	file          []byte // original used to generate a native preview, reusable by F4
+	file          []byte // attachment already downloaded for a preview, reusable by F4
 	tile          imageTile
 	err           error
 	visible       bool
@@ -69,6 +69,7 @@ func (l *previewLoader) cancel() {
 }
 
 func (a *app) clearPreviews() {
+	a.closeWindow()
 	a.recovery.stop()
 	a.previews.cancel()
 	h := &a.history
@@ -116,6 +117,10 @@ func (a *app) loadVisiblePreview() {
 	if !a.display.ShowMedia {
 		return
 	}
+	if a.window != nil || h.detail.waitFocus && a.blurred && !a.hidden && a.interactive() {
+		l.cancel()
+		return
+	}
 	if !a.interactive() || a.hidden || a.blurred && a.maskOnBlur() {
 		a.clearPreviews()
 		return
@@ -126,7 +131,7 @@ func (a *app) loadVisiblePreview() {
 	}
 	if h.zoom != "" {
 		entry := h.previews[h.zoom]
-		if entry == nil || a.p.graphics == nil || h.detail.full != nil || h.detail.err != nil {
+		if entry == nil || h.detail.full != nil || h.detail.err != nil {
 			l.cancel()
 			return
 		}
@@ -176,6 +181,7 @@ func (a *app) loadImage(job *previewJob, file []byte) {
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	job.cancel = cancel
 	cell := a.history.previewCell
+	kitty := a.p.graphics != nil && a.p.graphics.protocol == kittyProtocol
 	source := l.source
 	l.busy, l.active = true, job
 	a.wg.Go(func() {
@@ -190,14 +196,14 @@ func (a *app) loadImage(job *previewJob, file []byte) {
 			}
 		}
 		if p.err == nil {
-			p.decode(ctx, data, job.size, cell)
+			p.decode(ctx, data, job.size, cell, kitty)
 			// A thumbnail can have the right file signature but still be
 			// truncated. Try the attachment once, under the same visibility
 			// and timeout limits as a message with no embedded thumbnail.
 			if data.Size == model.PreviewSize && data.CanDownload && !p.ready() && ctx.Err() == nil {
 				data, p.err = source.LoadImage(ctx, job.message, model.FullSize)
 				if p.err == nil {
-					p.decode(ctx, data, job.size, cell)
+					p.decode(ctx, data, job.size, cell, kitty)
 				}
 			}
 		}
@@ -205,9 +211,9 @@ func (a *app) loadImage(job *previewJob, file []byte) {
 	})
 }
 
-func (p *preview) decode(ctx context.Context, data model.ImageData, size model.ImageSize, cell image.Point) {
+func (p *preview) decode(ctx context.Context, data model.ImageData, size model.ImageSize, cell image.Point, kitty bool) {
 	if size == model.FullSize {
-		p.native = encodeTerminalImage(ctx, decodeImage(ctx, data.Bytes))
+		p.native = nativeImage(ctx, decodeImage(ctx, data.Bytes), kitty)
 	} else if cell == (image.Point{}) {
 		p.image = decodePreview(ctx, data.Bytes)
 	} else {
@@ -216,13 +222,13 @@ func (p *preview) decode(ctx context.Context, data model.ImageData, size model.I
 		cols, rows := inlineBounds(p.message.Kind, 48, 12)
 		limit := image.Pt(min(768, cols*cell.X), min(480, rows*cell.Y))
 		if img := decodeThumbnail(ctx, data.Bytes, limit); img != nil {
-			p.native = encodeTerminalImage(ctx, img)
+			p.native = nativeImage(ctx, img, kitty)
 		}
 		p.canUpgrade = data.Size == model.PreviewSize && data.CanDownload
 	}
 	if !p.ready() {
 		p.err = model.ErrInvalid
-	} else if p.native != nil && data.Size == model.FullSize {
+	} else if data.Size == model.FullSize {
 		p.file = data.Bytes
 	}
 }
@@ -249,6 +255,7 @@ func (a *app) previewReady(r previewResult) {
 	if r.job.size == model.FullSize {
 		if current := h.previews[h.zoom]; current != nil && sameImage(current.message, m) {
 			h.detail.full, h.detail.err = r.native, r.err
+			h.zoomTile = imageTile{}
 			// F4 may have won the race with a pending inline improvement.
 			// Reuse its download when returning to the chat.
 			if r.err == nil {

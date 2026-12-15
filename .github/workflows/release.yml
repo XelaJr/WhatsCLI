@@ -233,8 +233,9 @@ jobs:
           set -euo pipefail
           ./bin/whatscli --version | grep -F "${VERSION}"
           python3 -B scripts/smoke.py ./bin/whatscli
-          if [[ "${RUNNER_OS}" == "Linux" ]]; then
-            python3 -B scripts/smoke_tui.py ./bin/whatscli
+          python3 -B scripts/smoke_tui.py ./bin/whatscli
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            python3 -B scripts/smoke_window.py ./bin/whatscli
           fi
 
       - name: Build, verify and smoke test binary (Windows)
@@ -271,6 +272,8 @@ jobs:
 
           python.exe -B scripts/smoke_windows.py bin\whatscli.exe
           if ($LASTEXITCODE -ne 0) { throw "smoke_windows.py failed with code $LASTEXITCODE" }
+          python.exe -B scripts/smoke_window.py bin\whatscli.exe
+          if ($LASTEXITCODE -ne 0) { throw "smoke_window.py failed with code $LASTEXITCODE" }
 
       - name: Record source locations and package the matching source tree
         shell: bash

@@ -130,8 +130,13 @@ def console(args):
             # https://github.com/microsoft/terminal/issues/11276
             si = StartupInfoEx(cb=c.sizeof(StartupInfoEx), flags=subprocess.STARTF_USESTDHANDLES,
                                attributes=c.addressof(attributes))
-            command = c.create_unicode_buffer(subprocess.list2cmdline([str(a) for a in args]))
-            checked(kernel.CreateProcessW(str(BINARY), command, None, None, False, 0x80000,
+            if Path(args[0]).name.lower() == "cmd.exe":
+                # With /s /c, CMD removes the first and last double quote.
+                line = subprocess.list2cmdline(args[:-1]) + ' "' + args[-1] + '"'
+            else:
+                line = subprocess.list2cmdline(args)
+            command = c.create_unicode_buffer(line)
+            checked(kernel.CreateProcessW(str(args[0]), command, None, None, False, 0x80000,
                                           None, None, c.byref(si), c.byref(proc)))
             kernel.CloseHandle(proc.thread)
             cleanup.callback(kernel.CloseHandle, proc.process)
@@ -150,6 +155,7 @@ def console(args):
 
 def run(directory):
     base = [BINARY, "--demo", "--data-dir", directory]
+    os.environ["WHATSCLI_GRAPHICS"] = "text"
     with console([*base, "--share-send"]) as term:
         term.expect("Clara")
         term.send("\r")
@@ -175,6 +181,10 @@ def run(directory):
         assert hits[0]["text"] == "TerminalAncla\nCafé ñ\n\nPegadoLinea", hits[0]["text"]
         term.send("\x1bOQ")  # F2
         term.expect("Ampliar")
+        term.send("\x1bOS")  # F4, including the original file in a text-only console
+        term.expect("1263")
+        term.send("\x1bOS")
+        term.expect("Clara")
         term.send("\x1bOR")  # F3
         term.expect("Visible sin foco")
         term.send("\x1bOQ")
@@ -194,8 +204,40 @@ def run(directory):
     assert not list(profile.iterdir())
 
 
+def shell_photos():
+    # ConPTY has no Windows Terminal frontend in CI. Exercise its native
+    # console code through both shells, forcing Sixel for this transport.
+    # Disable the separate local window, tested by smoke_window.py.
+    os.environ.update(WHATSCLI_GRAPHICS="sixel", WHATSCLI_TEST_EXE=str(BINARY),
+                      SSH_TTY="conpty-smoke")
+    os.environ.pop("NO_COLOR", None)
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    shells = [
+        [system / "cmd.exe", "/d", "/s", "/c", '"%WHATSCLI_TEST_EXE%" --demo --data-dir "%WHATSCLI_HOME%"'],
+        [system / "WindowsPowerShell" / "v1.0" / "powershell.exe", "-NoProfile", "-NonInteractive",
+         "-Command", "& $env:WHATSCLI_TEST_EXE --demo --data-dir $env:WHATSCLI_HOME"],
+    ]
+    for args in shells:
+        print(f"Testing photos with {args[0].name}", flush=True)
+        with console(args) as term:
+            term.expect("Clara")
+            term.send("\r")
+            term.expect("Enviar")
+            term.send("\x1bOQ")
+            term.expect("Ampliar")
+            term.send("\x1bOS")
+            term.expect("Ajustada")
+            term.send("1")
+            term.expect("Mover")
+            term.send("\x10")
+            term.expect("volver")
+            term.send("\x03")
+            term.wait(0)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="wc-") as directory:
         os.environ["WHATSCLI_HOME"] = os.environ["TMP"] = os.environ["TEMP"] = directory
         run(directory)
-    print("OK - ConPTY, paste, media, screen privacy, explicit send, hidden input and Ctrl+C")
+        shell_photos()
+    print("OK - CMD, PowerShell, ConPTY, paste, full photos, zoom, privacy, send, hidden input and Ctrl+C")

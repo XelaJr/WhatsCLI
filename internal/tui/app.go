@@ -22,7 +22,7 @@ type Options struct {
 // Run uses the terminal's alternate screen. The QR, drafts and chat contents
 // are never sent to stdout, the terminal title, the clipboard or a log.
 func Run(ctx context.Context, api model.API, opts Options) error {
-	screen, err := tcell.NewScreen()
+	screen, err := newTerminalScreen()
 	if err != nil {
 		return errors.New("no se pudo abrir la terminal interactiva")
 	}
@@ -97,6 +97,8 @@ type app struct {
 	saveDisplay                 chan model.Display
 	saveFailed                  chan model.Display
 	previews                    previewLoader
+	window                      *photoWindow
+	openPhoto                   photoOpener
 	recovery                    mediaRecovery
 	opts                        Options
 	p                           *painter
@@ -129,8 +131,9 @@ type app struct {
 
 func newApp(screen tcell.Screen, api model.API, opts Options) *app {
 	source, _ := api.(model.ImageSource)
+	p := newPainter(screen)
 	return &app{
-		p: newPainter(screen), api: api, opts: opts,
+		p: p, api: api, opts: opts, openPhoto: localOpener(p),
 		previews: previewLoader{source: source},
 		status:   model.Status{State: "loading"},
 		reads:    make(chan snapshot, 1), sends: make(chan sendResult, 1),
@@ -146,7 +149,9 @@ func (a *app) interactive() bool {
 // preference allows leaving conversations visible.
 func (a *app) maskOnBlur() bool { return !a.display.KeepVisible || !a.interactive() }
 
-func (a *app) obscured() bool { return a.hidden || (a.blurred && a.maskOnBlur()) || a.help }
+func (a *app) obscured() bool {
+	return a.hidden || (a.blurred && a.maskOnBlur()) || a.help || a.window != nil
+}
 
 // An inactive, visible pane can refresh, but never consumes input or marks
 // messages as read. The image viewer also leaves drafts and counters alone.
@@ -189,6 +194,9 @@ func (a *app) run(parent context.Context) error {
 		// immediately, before waiting for the worker goroutines to stop.
 		a.p.begin()
 		a.p.show(false)
+		if g := a.p.graphics; g != nil {
+			g.workers.Wait()
+		}
 		if a.saveDisplay != nil {
 			close(a.saveDisplay)
 		}
@@ -211,14 +219,35 @@ func (a *app) run(parent context.Context) error {
 			draw = false
 		}
 		var morePixels <-chan struct{}
+		var strips <-chan []byte
+		var windowDone <-chan int
+		if a.window != nil {
+			windowDone = a.window.done
+		}
 		// Prefer any queued keystrokes or focus changes over another
 		// burst, especially when the terminal is on a slow connection.
-		if g := a.p.graphics; g != nil && g.upload != nil && len(events) == 0 {
-			morePixels = ready
+		if g := a.p.graphics; g != nil && len(events) == 0 {
+			if g.upload != nil {
+				morePixels = ready
+			}
+			if g.render != nil {
+				strips = g.render.strips
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case result := <-windowDone:
+			a.finishWindow(result)
+			draw = true
+		case report := <-a.p.reports:
+			a.terminalReport(report)
+			draw = true
+		case data, ok := <-strips:
+			if err := a.p.graphics.drawStrip(data, ok); err != nil {
+				return err
+			}
+			draw = !ok
 		case <-morePixels:
 			if err := a.p.graphics.advance(); err != nil {
 				return err

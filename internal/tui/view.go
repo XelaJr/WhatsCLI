@@ -24,11 +24,18 @@ var sectionTitles = [2]string{"Chats", "Grupos"}
 func (a *app) draw() {
 	p := a.p
 	p.begin()
+	if p.reports != nil && !p.probed && a.display.ShowMedia && a.interactive() && a.active() {
+		p.probed = true
+		p.tty.probe(p.protocol)
+	}
 	w, h := p.width, p.height
 	a.layout = layout{tooSmall: w < 32 || h < 11}
+	a.syncWindow()
 	switch {
 	case a.hidden:
 		p.center(h/2, "Ctrl+P para volver", p.muted)
+	case a.window != nil:
+		p.center(h/2, "Imagen abierta en WhatsCLI", p.muted)
 	case a.blurred && a.maskOnBlur():
 		// On focus-aware terminals, leave the inactive pane empty.
 	case a.revalidating:
@@ -492,9 +499,16 @@ func (a *app) drawHelp() {
 		if width >= 44 {
 			add("Clic", "Abrir una foto o un sticker en concreto")
 		}
-		if p.graphics != nil {
+		if p.graphics != nil || a.openPhoto != nil {
 			add("1", "Ver al 100 % · Mover con las flechas")
 			add("0", "Ajustar a la ventana")
+		}
+		if a.openPhoto != nil {
+			if p.graphics == nil {
+				add("", "F4 muestra la foto en una ventana de WhatsCLI.")
+			} else {
+				add("V", "Abrir la foto ampliada en una ventana de WhatsCLI")
+			}
 		}
 	}
 	keyWidth = 14

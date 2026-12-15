@@ -31,7 +31,7 @@ func nativeViewer(t testing.TB) (*app, tcell.SimulationScreen, *fake, *testTTY) 
 	t.Setenv("NO_COLOR", "")
 	a, screen, api := fixture(t, 96, 30)
 	tty := &testTTY{window: tcell.WindowSize{Width: 96, Height: 30, PixelWidth: 960, PixelHeight: 600}}
-	a.p.graphics = &kittyGraphics{out: tty}
+	a.p.graphics = &terminalGraphics{out: tty}
 	press(a, tcell.KeyEnter, tcell.KeyF2)
 	a.draw()
 	finishPreviews(t, a)
@@ -61,7 +61,7 @@ func tinyPortrait(t testing.TB) (*app, *testTTY, model.Message) {
 	t.Helper()
 	a, _, _ := fixture(t, 203, 45)
 	tty := &testTTY{window: tcell.WindowSize{Width: 203, Height: 45, PixelWidth: 1827, PixelHeight: 900}}
-	a.p.graphics = &kittyGraphics{out: tty}
+	a.p.graphics = &terminalGraphics{out: tty}
 	thumb := image.NewRGBA(image.Rect(0, 0, 24, 36))
 	draw.Draw(thumb, thumb.Bounds(), image.Black, image.Point{}, draw.Src)
 	full := image.NewRGBA(image.Rect(0, 0, 480, 720))
@@ -223,7 +223,7 @@ func TestKittyCancelsOffscreenUpgrade(t *testing.T) {
 
 func TestKittyInlineTransfersFollowVisibleRows(t *testing.T) {
 	var out bytes.Buffer
-	g := &kittyGraphics{out: &out}
+	g := &terminalGraphics{out: &out}
 	picture := func(n int) *terminalImage {
 		return &terminalImage{size: image.Pt(100, 200), data: make([]byte, n)}
 	}

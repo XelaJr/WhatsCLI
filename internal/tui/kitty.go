@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"sync"
 
 	"github.com/gdamore/tcell/v2"
 )
@@ -19,9 +20,10 @@ import (
 // eliminates the need for plaintext files, even for full-size photographs.
 // https://sw.kovidgoyal.net/kitty/graphics-protocol/
 type terminalImage struct {
-	size image.Point
-	data []byte
-	rgb  bool // packed RGB24 for local photos, PNG otherwise
+	size   image.Point
+	data   []byte
+	rgb    bool        // packed RGB24 for local photos, PNG otherwise
+	pixels *image.RGBA // decoded source for cell, Sixel and iTerm2 renderers
 }
 
 type imageBuffer struct {
@@ -86,34 +88,46 @@ func encodeTerminalImage(ctx context.Context, src image.Image) *terminalImage {
 type placement struct {
 	src              *terminalImage
 	id               uint32
+	cell             image.Point // measured cell at the time of a raster placement
 	x, y, cols, rows int
 	first, total     int // visible rows of a thumbnail in the conversation
 	crop             image.Rectangle
 	inset            image.Point // sub-cell positioning for a 1:1 crop
 }
 
-type kittyGraphics struct {
+type terminalGraphics struct {
 	out        io.Writer
+	protocol   imageProtocol
+	defaultBG  bool
+	reported   image.Point
+	render     *rasterJob
+	workers    sync.WaitGroup
 	last, next []placement
 	upload     *transmission
 	resized    bool
 }
 
-func (g *kittyGraphics) cellSize() image.Point {
+func (g *terminalGraphics) cellSize() image.Point {
+	if g.reported != (image.Point{}) {
+		return g.reported
+	}
 	if tty, ok := g.out.(interface {
 		WindowSize() (tcell.WindowSize, error)
 	}); ok {
 		if ws, err := tty.WindowSize(); err == nil && ws.Width > 0 && ws.Height > 0 {
 			w, h := ws.CellDimensions()
-			if w > 0 && h > 0 {
+			if w > 0 && h > 0 && w <= 128 && h <= 256 {
 				return image.Pt(w, h)
 			}
 		}
 	}
+	if g.protocol != kittyProtocol {
+		return image.Pt(8, 16)
+	}
 	return image.Point{}
 }
 
-func (g *kittyGraphics) row(src *terminalImage, x, y, cols, total, line int) {
+func (g *terminalGraphics) row(src *terminalImage, x, y, cols, total, line int) {
 	if n := len(g.next); n != 0 && g.next[n-1].src == src {
 		g.next[n-1].rows++
 		return
@@ -124,7 +138,11 @@ func (g *kittyGraphics) row(src *terminalImage, x, y, cols, total, line int) {
 // Delete placements AND their pixel data before painting a privacy screen.
 // Only touch this instance's images. A terminal sync can discard graphics
 // independently of the text, so force a fresh transmission on sync.
-func (g *kittyGraphics) removeHidden(sync bool) {
+func (g *terminalGraphics) removeHidden(sync bool) {
+	if g.protocol != kittyProtocol {
+		g.removeRaster(sync || g.resized)
+		return
+	}
 	for _, prev := range g.last {
 		if prev.id == 0 {
 			continue // waiting for another visible transfer to finish
@@ -149,7 +167,11 @@ func (g *kittyGraphics) removeHidden(sync bool) {
 	}
 }
 
-func (g *kittyGraphics) show() {
+func (g *terminalGraphics) show() {
+	if g.protocol != kittyProtocol {
+		g.showRaster()
+		return
+	}
 	for i := range g.next {
 		cur := &g.next[i]
 		if cur.id == 0 {
@@ -178,7 +200,7 @@ func (g *kittyGraphics) show() {
 	g.resized = false
 }
 
-func (g *kittyGraphics) place(cur *placement) {
+func (g *terminalGraphics) place(cur *placement) {
 	crop := cur.crop
 	if cur.total > 0 {
 		// Scroll by replacing the placement without retransmitting the image.
@@ -243,7 +265,7 @@ func (tx *transmission) write(out io.Writer, budget int) error {
 	return nil
 }
 
-func (g *kittyGraphics) advance() error {
+func (g *terminalGraphics) advance() error {
 	tx := g.upload
 	if err := tx.write(g.out, burstBytes); err != nil {
 		return err

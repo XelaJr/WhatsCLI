@@ -45,13 +45,17 @@ def finish(pid, fd):
     raise TimeoutError("Terminal did not close on Ctrl+C")
 
 
-def run(base):
+def run(base, graphics="text"):
     pid, fd = pty.fork()
     if not pid:
         try:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 110, 0, 0))
-            os.environ.update(TERM="xterm-256color", COLORTERM="truecolor", LC_ALL="C.UTF-8")
-            os.environ.pop("NO_COLOR", None)
+            for key in ("NO_COLOR", "TERM_PROGRAM", "TMUX", "STY", "WT_SESSION", "DISPLAY"):
+                os.environ.pop(key, None)
+            os.environ.update(TERM="xterm-256color", COLORTERM="truecolor", LC_ALL="C.UTF-8",
+                              WHATSCLI_GRAPHICS="text" if graphics == "text" else "auto")
+            if graphics == "iterm":
+                os.environ["TERM_PROGRAM"] = "iTerm.app"
             os.execv(BINARY, [*base, "--share-send"])
         finally:
             os._exit(127)
@@ -59,6 +63,29 @@ def run(base):
         expect(fd, b"Clara")
         os.write(fd, b"\r")
         expect(fd, b"Enviar")
+        if graphics != "text":
+            # Use real PTY reads/writes. Only terminal replies are simulated.
+            os.write(fd, b"\x1bOQ")
+            expect(fd, b"\x1b[16t")
+            if graphics == "iterm":
+                os.write(fd, b"\x1b]1337;ReportCellSize=17.50;8.00;2.0\x1b\\")
+                marker = b"\x1b]1337;File=inline=1;"
+            else:
+                marker = b'\x1bP0;0;8q"1;1;'
+            os.write(fd, b"\x1b[6;20;10t\x1b[4;720;1100t\x1b[?61;4;6;7;22c")
+            expect(fd, marker)
+            os.write(fd, b"\x1bOS")
+            expect(fd, b"Ajustada", timeout=15)
+            os.write(fd, b"1")
+            expect(fd, b"Mover")
+            os.write(fd, b"\x1b[C")
+            expect(fd, marker)
+            os.write(fd, b"\x10")
+            expect(fd, b"Ctrl+P para volver")
+            status = finish(pid, fd)
+            pid = None
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+            return
         os.write(fd, b"\x1b[200~TerminalAncla\r\nPegadoLinea\x1b[201~")
         expect(fd, b"PegadoLinea")
         assert not cli(base, "search", "TerminalAncla")["items"]
@@ -110,9 +137,10 @@ def run(base):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="wc-", dir="/tmp") as directory:
-        os.environ["WHATSCLI_HOME"] = directory
-        run([BINARY, "--demo", "--data-dir", directory])
-        assert not (Path(directory) / "demo" / "local.sock").exists()
-        assert not (Path(directory) / "session.db").exists()
-    print("OK · PTY, multiline paste, photos, stickers, focus, screen privacy, explicit send and clean exit")
+    for mode in ("text", "sixel", "iterm"):
+        with tempfile.TemporaryDirectory(prefix="wc-", dir="/tmp") as directory:
+            os.environ["WHATSCLI_HOME"] = directory
+            run([BINARY, "--demo", "--data-dir", directory], mode)
+            assert not (Path(directory) / "demo" / "local.sock").exists()
+            assert not (Path(directory) / "session.db").exists()
+    print("OK · PTY, paste, text, Sixel, iTerm2, full photos, zoom, focus, privacy and explicit send")
