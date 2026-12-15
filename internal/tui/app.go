@@ -82,13 +82,72 @@ type chatPage struct {
 type chatView struct {
 	focus          focus
 	chats          [2]chatPage
+	chatsRev       uint64
 	search         editor
 	selected       model.Chat
+	selectedIdx    int
 	group          int
 	selectLast     bool
 	openWhenLoaded bool
 	history        timeline
 	drafts         map[string]*draft
+	previewCache   previewCache
+}
+
+type composerFastState struct {
+	valid          bool
+	width, height  int
+	screen         tcell.Screen
+	graphics       *kittyGraphics
+	focus          focus
+	selectedID     string
+	selectedName   string
+	selectedGroup  bool
+	selectedUnread int
+	selectedTS     int64
+	group          int
+	status         model.Status
+	display        model.Display
+	notice         string
+	noticeStyle    styleID
+	historyRev     uint64
+	historyScroll  int
+	historyLen     int
+	historyRows    int
+	historyLoading bool
+	historyZoom    string
+	previewCount   int
+	chatsRev       uint64
+	chats0Len      int
+	chats1Len      int
+	chats0Top      int
+	chats1Top      int
+	replyTo        string
+	replyAt        int64
+	replyExpiry    int64
+	dPending       bool
+	dIssue         string
+	dUnsentLen     int
+	dHadValue      bool
+	inputY         int
+	inputRows      int
+	inputWidth     int
+	bodyRows       int
+	dayEnd         int64
+	historyExpires int64
+}
+
+type headerCache struct {
+	rawID, rawName string
+	cleanName      string
+	cleanID        string
+}
+
+type replyBannerCache struct {
+	replyTo    string
+	historyRev uint64
+	info       string
+	style      styleID
 }
 
 type app struct {
@@ -109,10 +168,17 @@ type app struct {
 	helpTop                     int
 	layout                      layout
 	composerLines               []line
+	composerText                string
+	composerWidth               int
+	composerState               composerFastState
+	headerCache                 headerCache
+	replyCache                  replyBannerCache
+	dayStart, dayEnd, yestStart int64
 	paste                       *paste
 	notice                      string
 	noticeStyle                 styleID
 
+	searchFields                               fields
 	noticeUntil, refreshAt, searchAt, expiryAt <-chan time.Time
 	loginDone, loginTimeout                    <-chan time.Time
 
@@ -187,6 +253,9 @@ func (a *app) run(parent context.Context) error {
 		cancel()
 		// A send may take an instant to settle. Blank the alternate screen
 		// immediately, before waiting for the worker goroutines to stop.
+		if g := a.p.graphics; g != nil {
+			g.keepHidden = false
+		}
 		a.p.begin()
 		a.p.show(false)
 		if a.saveDisplay != nil {
@@ -220,7 +289,7 @@ func (a *app) run(parent context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-morePixels:
-			if err := a.p.graphics.advance(); err != nil {
+			if err := a.p.graphics.advanceBatch(); err != nil {
 				return err
 			}
 			draw = a.p.graphics.upload == nil
@@ -248,33 +317,51 @@ func (a *app) run(parent context.Context) error {
 				return model.ErrOffline
 			}
 			// A history transfer arrives in multiple batches, often after
-			// the first "synced" event. Require a short idle period.
+			// the first "synced" event. Require a short idle period; back off
+			// during initial sync so UI reads don't fight bulk ingestion.
 			a.loginDone = nil
 			if a.refreshAt == nil {
-				a.refreshAt = time.After(40 * time.Millisecond)
+				delay := 40 * time.Millisecond
+				if !a.status.Synced && !a.status.Demo {
+					delay = 150 * time.Millisecond
+				}
+				a.refreshAt = time.After(delay)
 			}
 		case <-a.refreshAt:
 			a.refreshAt = nil
 			a.want |= all
 		case <-a.searchAt:
 			a.searchAt = nil
-			a.want |= all
+			if a.searchFields != 0 {
+				a.want |= a.searchFields
+				a.searchFields = 0
+			} else {
+				a.want |= all
+			}
 		case s := <-a.reads:
 			a.reading = false
-			a.apply(s)
-			draw = true
+			if a.apply(s) {
+				draw = true
+			}
 		case result := <-a.sends:
 			a.sent(result)
 			draw = true
 		case result := <-a.marks:
-			a.marked(result)
-			draw = true
+			if a.marked(result) {
+				draw = true
+			}
 		case result := <-a.previews.done:
-			a.previewReady(result)
-			draw = true
+			if a.previewReady(result) {
+				draw = true
+			}
+			// Drain any other concurrently finished previews into one frame.
+			for len(a.previews.done) > 0 {
+				if a.previewReady(<-a.previews.done) {
+					draw = true
+				}
+			}
 		case <-a.recovery.after:
 			a.startRecovery()
-			draw = true
 		case err := <-a.recovery.done:
 			a.finishRecovery(err)
 			// A successful lookup refreshes the page before changing the

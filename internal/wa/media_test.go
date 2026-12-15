@@ -6,12 +6,16 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 func testImage() *waE2E.ImageMessage {
@@ -216,5 +220,148 @@ func TestOnlyPreviewDownloadsAreBounded(t *testing.T) {
 		if preview && (err == nil || n != model.MaxImageBytes+26) || !preview && (err != nil || n != model.MaxImageBytes+100) {
 			t.Fatal("wrong response limit", n, err)
 		}
+	}
+}
+
+func TestThumbnailMagicBytes(t *testing.T) {
+	for _, valid := range [][]byte{
+		[]byte("\xff\xd8\xffabc"),
+		[]byte("\x89PNG\r\n\x1a\nrest"),
+		[]byte("RIFF\x12\x34\x56\x78WEBPdata"),
+	} {
+		if !isSupportedThumbnail(valid) {
+			t.Fatalf("rejected valid thumbnail %x", valid)
+		}
+	}
+	for _, invalid := range [][]byte{
+		nil,
+		[]byte("\xff\xd8"),
+		[]byte("\x89PNG\r\n\x1a"),
+		[]byte("RIFF1234AVI "),
+		[]byte("RIFF1234WEB"),
+		[]byte("GIF89a......"),
+	} {
+		if isSupportedThumbnail(invalid) {
+			t.Fatalf("accepted invalid thumbnail %x", invalid)
+		}
+	}
+}
+
+func TestDownloadImageSingleflightAndIndependentCancel(t *testing.T) {
+	c, _ := fixture(t)
+	c.history(historyBlock())
+	im := testImage()
+	ref, err := proto.Marshal(&waE2E.ImageMessage{
+		DirectPath: im.DirectPath, MediaKey: im.MediaKey,
+		FileSHA256: im.FileSHA256, FileEncSHA256: im.FileEncSHA256,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := c.api.(*syntheticAPI)
+
+	// 1. Two concurrent callers share 1 HTTP download; canceling one does NOT cancel the other.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	api.download = func(ctx context.Context, _ whatsmeow.DownloadableMessage) ([]byte, error) {
+		calls.Add(1)
+		close(started)
+		select {
+		case <-release:
+			return []byte("shared-bytes"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	ctxA, cancelA := context.WithCancel(t.Context())
+	defer cancelA()
+	ctxB, cancelB := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelB()
+
+	type res struct {
+		data []byte
+		err  error
+	}
+	chA := make(chan res, 1)
+	chB := make(chan res, 1)
+	go func() { d, e := c.DownloadImage(ctxA, ref); chA <- res{d, e} }()
+	<-started
+	go func() { d, e := c.DownloadImage(ctxB, ref); chB <- res{d, e} }()
+	// Give caller B a moment to attach to the in-flight request.
+	time.Sleep(15 * time.Millisecond)
+
+	cancelA()
+	if rA := <-chA; !errors.Is(rA.err, context.Canceled) {
+		t.Fatalf("canceled caller A got %v, want context.Canceled", rA.err)
+	}
+	close(release)
+	if rB := <-chB; rB.err != nil || string(rB.data) != "shared-bytes" {
+		t.Fatalf("caller B failed after caller A canceled: %q, %v", rB.data, rB.err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 deduplicated download, got %d", calls.Load())
+	}
+
+	// 2. Canceling ALL waiters cancels the underlying download context.
+	started2 := make(chan struct{})
+	canceledUnderlying := make(chan struct{})
+	api.download = func(ctx context.Context, _ whatsmeow.DownloadableMessage) ([]byte, error) {
+		close(started2)
+		<-ctx.Done()
+		close(canceledUnderlying)
+		return nil, ctx.Err()
+	}
+	ctxC, cancelC := context.WithCancel(t.Context())
+	ctxD, cancelD := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() { _, _ = c.DownloadImage(ctxC, ref) })
+	<-started2
+	wg.Go(func() { _, _ = c.DownloadImage(ctxD, ref) })
+	time.Sleep(15 * time.Millisecond)
+	cancelC()
+	select {
+	case <-canceledUnderlying:
+		t.Fatal("underlying download canceled while second waiter still active")
+	case <-time.After(15 * time.Millisecond):
+	}
+	cancelD()
+	select {
+	case <-canceledUnderlying:
+	case <-time.After(2 * time.Second):
+		t.Fatal("underlying download not canceled after all waiters canceled")
+	}
+	wg.Wait()
+}
+
+func TestWarmMediaCooldown(t *testing.T) {
+	c, _ := fixture(t)
+	api := c.api.(*syntheticAPI)
+	var calls atomic.Int32
+	done := make(chan struct{}, 2)
+	api.warmMedia = func(context.Context, bool) (*whatsmeow.MediaConn, error) {
+		calls.Add(1)
+		done <- struct{}{}
+		return &whatsmeow.MediaConn{}, nil
+	}
+	// Not synced yet -> should skip.
+	c.WarmMedia(t.Context())
+	time.Sleep(15 * time.Millisecond)
+	if calls.Load() != 0 {
+		t.Fatal("warmed media before synced")
+	}
+	c.history(historyBlock())
+	c.WarmMedia(t.Context())
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("WarmMedia did not run")
+	}
+	// Cooldown should prevent immediate repeat.
+	c.WarmMedia(t.Context())
+	time.Sleep(15 * time.Millisecond)
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 warm call within cooldown, got %d", calls.Load())
 	}
 }

@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"runtime/debug"
+	"syscall"
 
 	"github.com/XelaJr/WhatsCLI"
 	"github.com/XelaJr/WhatsCLI/internal/app"
@@ -16,35 +19,87 @@ import (
 	"github.com/XelaJr/WhatsCLI/internal/service"
 	"github.com/XelaJr/WhatsCLI/internal/tui"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/term"
 )
 
 func Run(ctx context.Context, args []string, version string) int {
-	return run(ctx, args, version, os.Stdin, os.Stdout, os.Stderr,
-		term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())), term.IsTerminal(int(os.Stderr.Fd())))
+	return runWith(ctx, args, func() string { return version }, os.Stdin, os.Stdout, os.Stderr,
+		func() bool { return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) },
+		func() bool { return term.IsTerminal(int(os.Stderr.Fd())) })
+}
+
+// RunMain is the process entrypoint. It defers signal handling, terminal
+// ioctls, and build-info inspection until needed, and disables GC for
+// short-lived one-shot commands.
+func RunMain(args []string, version func() string) int {
+	o, err := parse(args)
+	p := output{json: o.json, demo: o.demo, out: os.Stdout, stderr: os.Stderr}
+	if err != nil {
+		return p.fail(err)
+	}
+	switch o.cmd {
+	case "status", "chats", "messages", "search", "send", "version", "help", "license":
+		debug.SetGCPercent(-1)
+	}
+	switch o.cmd {
+	case "help":
+		if err = p.emit(usage); err != nil {
+			return 1
+		}
+		return 0
+	case "version":
+		if err = p.emit(version()); err != nil {
+			return 1
+		}
+		return 0
+	case "license":
+		if err = p.emit(whatscli.Licenses()); err != nil {
+			return 1
+		}
+		return 0
+	case "ui", "login":
+		if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+			if len(args) == 0 {
+				_ = p.emit(usage)
+				return 0
+			}
+			return p.fail(errTTY)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	return runParsed(ctx, o, version, os.Stdin, p, func() bool { return term.IsTerminal(int(os.Stderr.Fd())) })
 }
 
 func run(ctx context.Context, args []string, version string, in io.Reader, out, stderr io.Writer, tty, prompt bool) int {
+	return runWith(ctx, args, func() string { return version }, in, out, stderr,
+		func() bool { return tty }, func() bool { return prompt })
+}
+
+func runWith(ctx context.Context, args []string, version func() string, in io.Reader, out, stderr io.Writer, tty, prompt func() bool) int {
 	o, err := parse(args)
 	p := output{json: o.json, demo: o.demo, out: out, stderr: stderr}
 	if err != nil {
 		return p.fail(err)
 	}
-	if (o.cmd == "ui" || o.cmd == "login") && !tty {
+	if (o.cmd == "ui" || o.cmd == "login") && !tty() {
 		if len(args) == 0 {
 			_ = p.emit(usage)
 			return 0
 		}
 		return p.fail(errTTY)
 	}
+	return runParsed(ctx, o, version, in, p, prompt)
+}
+
+func runParsed(ctx context.Context, o options, version func() string, in io.Reader, p output, prompt func() bool) int {
 	switch o.cmd {
 	case "status", "chats", "messages", "search", "send", "sync", "logout":
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, o.timeout)
 		defer cancel()
 	}
-	value, err := o.execute(ctx, version, in, stderr, prompt)
+	value, err := o.execute(ctx, version, in, p.stderr, prompt)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) && (o.cmd == "serve" || o.cmd == "ui" || o.cmd == "mcp") {
 			return 0
@@ -59,13 +114,13 @@ func run(ctx context.Context, args []string, version string, in io.Reader, out, 
 	return 0
 }
 
-func (o options) execute(ctx context.Context, version string, in io.Reader, stderr io.Writer, prompt bool) (v any, err error) {
+func (o options) execute(ctx context.Context, version func() string, in io.Reader, stderr io.Writer, prompt func() bool) (v any, err error) {
 	var request model.SendRequest
 	switch o.cmd {
 	case "help":
 		return usage, nil
 	case "version":
-		return version, nil
+		return version(), nil
 	case "license":
 		return whatscli.Licenses(), nil
 	case "forget":
@@ -80,7 +135,7 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 		}
 	}
 	config := app.Options{
-		Dir: o.dir, Keys: o.keys(ctx, prompt), Demo: o.demo, Online: o.sync,
+		Dir: o.dir, Demo: o.demo, Online: o.sync,
 		Share: o.share, ShareSend: o.shareSend,
 	}
 	switch o.cmd {
@@ -93,12 +148,16 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 		config.Share = true
 	case "mcp":
 		config.Online = !o.offline
+	case "status", "chats", "messages", "search":
+		config.OneShot = true
 	case "send":
 		config.Online = o.confirm
+		config.OneShot = true
 	case "sync", "logout":
 		config.Online = true
 		config.Exclusive = o.cmd == "logout"
 	}
+	config.Keys = o.keys(ctx, prompt, config.AllowPair)
 	s, err := app.Open(ctx, config)
 	if err != nil {
 		if errors.Is(err, vault.ErrEmpty) && o.cmd == "status" {
@@ -130,7 +189,7 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 			}
 		}
 		err = tui.Run(ctx, api, tui.Options{
-			Version: version, LoginOnly: o.cmd == "login", ReadOnly: o.offline || s.ReadOnly, Display: s.Display,
+			Version: version(), LoginOnly: o.cmd == "login", ReadOnly: o.offline || s.ReadOnly, Display: s.Display,
 		})
 		if err != nil && model.Code(err) == "internal" {
 			return nil, errTUI
@@ -181,11 +240,11 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 			return nil, errShareSend
 		}
 		o.policy.Offline = o.offline
-		server, err := mcpserver.New(api, o.policy, version)
+		server, err := mcpserver.New(api, o.policy, version())
 		if err != nil {
 			return nil, err
 		}
-		if err = server.Run(ctx, &mcp.StdioTransport{}); err != nil {
+		if err = server.Run(ctx, mcpserver.NewFastStdioTransport()); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}

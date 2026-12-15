@@ -17,11 +17,19 @@ import (
 
 type syntheticAPI struct {
 	historyAPI
-	offline  bool
-	send     func(context.Context, types.JID, *waE2E.Message, whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
-	download func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
-	logout   error
-	groups   []*types.GroupInfo
+	offline   bool
+	send      func(context.Context, types.JID, *waE2E.Message, whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+	download  func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
+	warmMedia func(context.Context, bool) (*whatsmeow.MediaConn, error)
+	logout    error
+	groups    []*types.GroupInfo
+}
+
+func (a *syntheticAPI) RefreshMediaConn(ctx context.Context, force bool) (*whatsmeow.MediaConn, error) {
+	if a.warmMedia != nil {
+		return a.warmMedia(ctx, force)
+	}
+	return &whatsmeow.MediaConn{}, nil
 }
 
 func (a *syntheticAPI) Download(ctx context.Context, m whatsmeow.DownloadableMessage) ([]byte, error) {

@@ -254,3 +254,98 @@ func TestConflictingAliasWithinHistoryBatchFailsClosed(t *testing.T) {
 		t.Fatal("conflicting history persisted", err)
 	}
 }
+
+func TestDuplicateContactSkippedOnLiveEvent(t *testing.T) {
+	c, sink := fixture(t)
+	c.onEvent(&events.PushName{JID: peer, NewPushName: "Rosa"})
+	if len(sink.batches) != 1 || len(sink.batches[0].Contacts) != 1 {
+		t.Fatalf("expected initial push name persisted: %+v", sink.batches)
+	}
+	// Duplicate push name at same priority should be skipped.
+	c.onEvent(&events.PushName{JID: peer, NewPushName: "Rosa"})
+	if len(sink.batches) != 1 {
+		t.Fatalf("duplicate live push name should not emit batch: %d", len(sink.batches))
+	}
+	// Changed push name at same priority should be persisted.
+	c.onEvent(&events.PushName{JID: peer, NewPushName: "Rosa M."})
+	if len(sink.batches) != 2 {
+		t.Fatalf("changed push name should emit batch: %d", len(sink.batches))
+	}
+	// Higher priority saved contact should be persisted.
+	c.onEvent(&events.Contact{JID: peer, Action: &waSyncAction.ContactAction{FullName: new("Rosa Prado")}})
+	if len(sink.batches) != 3 {
+		t.Fatalf("higher priority contact should emit batch: %d", len(sink.batches))
+	}
+	// Lower priority push name after saved contact should be skipped.
+	c.onEvent(&events.PushName{JID: peer, NewPushName: "Otro"})
+	if len(sink.batches) != 3 {
+		t.Fatalf("lower priority push name should be skipped: %d", len(sink.batches))
+	}
+}
+
+func TestHistoryFastPathParity(t *testing.T) {
+	c, sink := fixture(t)
+	c.book.remember(peer, label{"Rosa Prado", 3})
+	other := types.NewJID("12025550101", types.DefaultUserServer)
+
+	makeItems := func(isGroup bool) []*waHistorySync.HistorySyncMsg {
+		items := []*waHistorySync.HistorySyncMsg{
+			{Message: &waWeb.WebMessageInfo{
+				Key:              &waCommon.MessageKey{ID: new("m-out"), FromMe: new(true)},
+				MessageTimestamp: new(uint64(sentAt + 3)),
+				Status:           waWeb.WebMessageInfo_DELIVERY_ACK.Enum(),
+				Message:          &waE2E.Message{Conversation: new("saliente")},
+			}},
+			{Message: &waWeb.WebMessageInfo{
+				Key:              &waCommon.MessageKey{ID: new("m-in-2"), Participant: new(other.String())},
+				MessageTimestamp: new(uint64(sentAt + 2)),
+				PushName:         new("Carlos"),
+				Message:          &waE2E.Message{Conversation: new("segundo")},
+			}},
+			{Message: &waWeb.WebMessageInfo{
+				Key:              &waCommon.MessageKey{ID: new("m-in-1"), Participant: new(peer.String())},
+				MessageTimestamp: new(uint64(sentAt + 1)),
+				PushName:         new("PushIgnorado"),
+				Message:          &waE2E.Message{Conversation: new("primero")},
+			}},
+		}
+		if !isGroup {
+			items[1].Message.Key.Participant = nil
+			items[2].Message.Key.Participant = nil
+		}
+		return items
+	}
+
+	// Verify exact parity between fast path (history) and slow path (ParseWebMessage + projectWithID)
+	// for both DM and Group conversations.
+	for _, chat := range []types.JID{peer, room} {
+		isGroup := chat.Server == types.GroupServer
+		items := makeItems(isGroup)
+		sink.batches = nil
+		h := &waHistorySync.HistorySync{
+			Conversations: []*waHistorySync.Conversation{{ID: new(chat.String()), Messages: items}},
+		}
+		if !c.history(h) {
+			t.Fatalf("history failed for %s", chat)
+		}
+		got := sink.batches[0].Messages
+
+		var wantBatch model.Batch
+		wantBatch.History = true
+		for i := len(items) - 1; i >= 0; i-- {
+			evt, err := c.wa.ParseWebMessage(chat, items[i].Message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.projectWithID(&wantBatch, evt, chat, chat.String(), false, label{})
+		}
+		if len(got) != len(wantBatch.Messages) {
+			t.Fatalf("%s: got %d messages, want %d", chat, len(got), len(wantBatch.Messages))
+		}
+		for i := range got {
+			if got[i] != wantBatch.Messages[i] {
+				t.Fatalf("%s[%d]:\n got=%+v\nwant=%+v", chat, i, got[i], wantBatch.Messages[i])
+			}
+		}
+	}
+}

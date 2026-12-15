@@ -98,16 +98,18 @@ func (c *Client) acceptHistory(mid string, n *waE2E.HistorySyncNotification) boo
 		if err != nil {
 			return false
 		}
-		c.update(func(*model.Status) { c.pendingImports++ })
+		c.importMu.Lock()
 		res, err := c.db.ExecContext(c.ctx, `INSERT INTO whatscli_imports(owner,mid,ref)
 			SELECT jid, ?, ? FROM whatsmeow_device WHERE true
 			ON CONFLICT(owner,mid) DO NOTHING`, mid, ref)
 		if err != nil {
+			c.importMu.Unlock()
 			return c.importFailure()
 		}
-		if count, _ := res.RowsAffected(); count == 0 {
-			c.importDone() // duplicate notification
+		if count, _ := res.RowsAffected(); count > 0 {
+			c.update(func(*model.Status) { c.pendingImports++ })
 		}
+		c.importMu.Unlock()
 		c.resumeImports()
 	}
 	// This protocol receipt goes to our own phone, never to a chat.
@@ -129,7 +131,9 @@ func (c *Client) runImports() {
 			var seq int64
 			var mid string
 			var ref []byte
+			c.importMu.Lock()
 			err := c.db.QueryRowContext(c.ctx, "SELECT seq,mid,ref FROM whatscli_imports ORDER BY seq LIMIT 1").Scan(&seq, &mid, &ref)
+			c.importMu.Unlock()
 			if errors.Is(err, sql.ErrNoRows) {
 				break
 			}

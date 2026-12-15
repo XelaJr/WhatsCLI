@@ -249,58 +249,70 @@ func caption(label, text string) string {
 // Only the displayed item's context is used for replies. Quoted payloads are
 // deliberately left untouched so a reply cannot resurrect a deleted original.
 func content(m *waE2E.Message) (string, string, *waE2E.ContextInfo) {
-	switch {
-	case m.GetExtendedTextMessage() != nil:
-		e := m.GetExtendedTextMessage()
+	if m == nil {
+		return "", "", nil
+	}
+	if e := m.ExtendedTextMessage; e != nil {
 		return "text", e.GetText(), e.GetContextInfo()
-	case m.GetConversation() != "":
-		return "text", m.GetConversation(), nil
-	case m.GetImageMessage() != nil:
-		im := m.GetImageMessage()
+	}
+	if m.Conversation != nil && *m.Conversation != "" {
+		return "text", *m.Conversation, nil
+	}
+	switch {
+	case m.ImageMessage != nil:
+		im := m.ImageMessage
 		return "image", caption("[Imagen]", im.GetCaption()), im.GetContextInfo()
-	case m.GetVideoMessage() != nil:
-		v := m.GetVideoMessage()
+	case m.VideoMessage != nil:
+		v := m.VideoMessage
 		return "video", caption("[Vídeo]", v.GetCaption()), v.GetContextInfo()
-	case m.GetPtvMessage() != nil:
-		return "video", "[Vídeo corto]", m.GetPtvMessage().GetContextInfo()
-	case m.GetDocumentMessage() != nil:
-		f := m.GetDocumentMessage()
+	case m.PtvMessage != nil:
+		return "video", "[Vídeo corto]", m.PtvMessage.GetContextInfo()
+	case m.DocumentMessage != nil:
+		f := m.DocumentMessage
 		return "document", caption(caption("[Documento]", f.GetFileName()), f.GetCaption()), f.GetContextInfo()
-	case m.GetAudioMessage() != nil:
-		a := m.GetAudioMessage()
+	case m.AudioMessage != nil:
+		a := m.AudioMessage
 		if a.GetPTT() {
 			return "audio", "[Nota de voz]", a.GetContextInfo()
 		}
 		return "audio", "[Audio]", a.GetContextInfo()
-	case m.GetStickerMessage() != nil:
-		return "sticker", "[Sticker]", m.GetStickerMessage().GetContextInfo()
-	case m.GetLocationMessage() != nil:
-		return "location", "[Ubicación]", m.GetLocationMessage().GetContextInfo()
-	case m.GetLiveLocationMessage() != nil:
-		return "location", "[Ubicación en tiempo real]", m.GetLiveLocationMessage().GetContextInfo()
-	case m.GetContactMessage() != nil:
-		return "contact", "[Contacto]", m.GetContactMessage().GetContextInfo()
-	case m.GetContactsArrayMessage() != nil:
-		return "contact", "[Contactos]", m.GetContactsArrayMessage().GetContextInfo()
-	case m.GetEventMessage() != nil:
-		e := m.GetEventMessage()
+	case m.StickerMessage != nil:
+		return "sticker", "[Sticker]", m.StickerMessage.GetContextInfo()
+	case m.LocationMessage != nil:
+		return "location", "[Ubicación]", m.LocationMessage.GetContextInfo()
+	case m.LiveLocationMessage != nil:
+		return "location", "[Ubicación en tiempo real]", m.LiveLocationMessage.GetContextInfo()
+	case m.ContactMessage != nil:
+		return "contact", "[Contacto]", m.ContactMessage.GetContextInfo()
+	case m.ContactsArrayMessage != nil:
+		return "contact", "[Contactos]", m.ContactsArrayMessage.GetContextInfo()
+	case m.EventMessage != nil:
+		e := m.EventMessage
 		return "event", caption("[Evento]", e.GetName()), e.GetContextInfo()
-	case m.GetGroupInviteMessage() != nil:
-		return "invite", "[Invitación a un grupo]", m.GetGroupInviteMessage().GetContextInfo()
-	case m.GetButtonsResponseMessage() != nil:
-		e := m.GetButtonsResponseMessage()
+	case m.GroupInviteMessage != nil:
+		return "invite", "[Invitación a un grupo]", m.GroupInviteMessage.GetContextInfo()
+	case m.ButtonsResponseMessage != nil:
+		e := m.ButtonsResponseMessage
 		return "text", e.GetSelectedDisplayText(), e.GetContextInfo()
-	case m.GetListResponseMessage() != nil:
-		e := m.GetListResponseMessage()
+	case m.ListResponseMessage != nil:
+		e := m.ListResponseMessage
 		return "text", e.GetTitle(), e.GetContextInfo()
 	}
-	for _, poll := range []*waE2E.PollCreationMessage{
-		m.GetPollCreationMessage(), m.GetPollCreationMessageV2(), m.GetPollCreationMessageV3(),
-		m.GetPollCreationMessageV5(), m.GetPollCreationMessageV6(),
-	} {
-		if poll != nil {
-			return "poll", caption("[Encuesta]", poll.GetName()), poll.GetContextInfo()
-		}
+	var poll *waE2E.PollCreationMessage
+	switch {
+	case m.PollCreationMessage != nil:
+		poll = m.PollCreationMessage
+	case m.PollCreationMessageV2 != nil:
+		poll = m.PollCreationMessageV2
+	case m.PollCreationMessageV3 != nil:
+		poll = m.PollCreationMessageV3
+	case m.PollCreationMessageV5 != nil:
+		poll = m.PollCreationMessageV5
+	case m.PollCreationMessageV6 != nil:
+		poll = m.PollCreationMessageV6
+	}
+	if poll != nil {
+		return "poll", caption("[Encuesta]", poll.GetName()), poll.GetContextInfo()
 	}
 	// Ignore sender-key distributions, opaque service traffic, reactions
 	// and votes; none are independent chat messages.

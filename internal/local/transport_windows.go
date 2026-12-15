@@ -7,14 +7,35 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 )
 
+var (
+	selfSIDOnce sync.Once
+	selfSIDVal  *windows.SID
+	selfSIDStr  string
+	selfSIDErr  error
+)
+
+func currentUserSID() (*windows.SID, string, error) {
+	selfSIDOnce.Do(func() {
+		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil {
+			selfSIDErr = ErrSocket
+			return
+		}
+		selfSIDVal = user.User.Sid
+		selfSIDStr = selfSIDVal.String()
+	})
+	return selfSIDVal, selfSIDStr, selfSIDErr
+}
+
 // Use the directory identity, not the spelling of a drive, short name or
 // junction. Only a fixed-length digest appears in the named pipe namespace.
-func pipeName(path string, user *windows.SID) (string, error) {
+func pipeName(path string, sidStr string) (string, error) {
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return "", ErrSocket
@@ -24,22 +45,33 @@ func pipeName(path string, user *windows.SID) (string, error) {
 	if windows.GetFileInformationByHandle(windows.Handle(dir.Fd()), &info) != nil {
 		return "", ErrSocket
 	}
-	id := fmt.Sprintf("%s:%08x:%08x%08x", user.String(), info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
+	id := fmt.Sprintf("%s:%08x:%08x%08x", sidStr, info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
 	return fmt.Sprintf(`\\.\pipe\WhatsCLI-%x`, sha256.Sum256([]byte(id))), nil
 }
 
+func resolveEndpoint(path string) (string, error) {
+	_, sid, err := currentUserSID()
+	if err != nil {
+		return "", err
+	}
+	return pipeName(path, sid)
+}
+
+func dialEndpoint(ctx context.Context, name string) (net.Conn, error) {
+	return winio.DialPipeContext(ctx, name)
+}
+
 func listen(path string) (net.Listener, error) {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	_, sid, err := currentUserSID()
 	if err != nil {
 		return nil, ErrSocket
 	}
-	name, err := pipeName(path, user.User.Sid)
+	name, err := pipeName(path, sid)
 	if err != nil {
 		return nil, err
 	}
 	// go-winio reserves the first instance and rejects remote clients.
 	// An explicit DACL excludes other local users, including anonymous access.
-	sid := user.User.Sid.String()
 	ln, err := winio.ListenPipe(name, &winio.PipeConfig{
 		SecurityDescriptor: "O:" + sid + "D:P(A;;GA;;;" + sid + ")",
 		InputBufferSize:    64 << 10, OutputBufferSize: 64 << 10,
@@ -51,15 +83,11 @@ func listen(path string) (net.Listener, error) {
 }
 
 func dial(ctx context.Context, path string) (net.Conn, error) {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return nil, ErrSocket
-	}
-	name, err := pipeName(path, user.User.Sid)
+	name, err := resolveEndpoint(path)
 	if err != nil {
 		return nil, err
 	}
-	return winio.DialPipeContext(ctx, name)
+	return dialEndpoint(ctx, name)
 }
 
 // Check the process at the other end before sending even the hello request.
@@ -91,6 +119,6 @@ func sameUser(conn net.Conn, server bool) bool {
 	if err != nil {
 		return false
 	}
-	self, err := windows.GetCurrentProcessToken().GetTokenUser()
-	return err == nil && peer.User.Sid.Equals(self.User.Sid)
+	self, _, err := currentUserSID()
+	return err == nil && peer.User.Sid.Equals(self)
 }

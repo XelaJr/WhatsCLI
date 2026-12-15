@@ -14,6 +14,8 @@ type mediaKey struct{ chat, id string }
 type mediaAttempt struct {
 	until time.Time
 	label string
+	note  string
+	noteW int
 }
 
 // Keep phone lookups independent of preview decoding. A slow or offline
@@ -40,23 +42,23 @@ func (a *app) canRecoverMedia() bool {
 		a.chatActive() && !a.layout.tooSmall && a.layout.mainWidth > 0 && !a.history.loading
 }
 
-func (a *app) missingMediaLabel(m model.Message, now time.Time) string {
+func (a *app) missingMediaNote(m model.Message, now time.Time) (string, int) {
 	if _, ok := a.api.(model.MediaRecovery); !ok || !m.MissingImage() || a.status.Demo {
-		return "Solo texto"
+		return " · Solo texto", 13
 	}
 	if attempt := a.recovery.recent[mediaKey{m.ChatID, m.ID}]; now.Before(attempt.until) {
-		return attempt.label
+		return attempt.note, attempt.noteW
 	}
 	if !a.status.Online {
-		return "Sin conexión"
+		return " · Sin conexión", 15
 	}
 	if !a.status.Synced {
-		return "Sincronizando…"
+		return " · Sincronizando…", 17
 	}
 	if !a.canRecoverMedia() {
-		return "Pendiente"
+		return " · Pendiente", 12
 	}
-	return "Consultando móvil…"
+	return " · Consultando móvil…", 21
 }
 
 // Only inspect the actual rows in the last chat frame. A date separator
@@ -69,6 +71,7 @@ func (a *app) visibleMissing(now time.Time) []model.Message {
 	end := len(h.rows) - h.scroll
 	var items []model.Message
 	var last int32 = -1
+	nowUnix := now.Unix()
 	for i := end - 1; i >= max(0, end-a.layout.bodyRows); i-- {
 		row := h.rows[i]
 		if row.start < 0 || last == row.item {
@@ -76,7 +79,7 @@ func (a *app) visibleMissing(now time.Time) []model.Message {
 		}
 		last = row.item
 		m := h.items[row.item]
-		if m.ChatID != a.selected.ID || !m.MissingImage() || (m.ExpiresAt > 0 && m.ExpiresAt <= now.Unix()) ||
+		if m.ChatID != a.selected.ID || !m.MissingImage() || (m.ExpiresAt > 0 && m.ExpiresAt <= nowUnix) ||
 			now.Before(a.recovery.recent[mediaKey{m.ChatID, m.ID}].until) {
 			continue
 		}
@@ -88,12 +91,12 @@ func (a *app) visibleMissing(now time.Time) []model.Message {
 	return items
 }
 
-func (a *app) scheduleRecovery() {
+func (a *app) scheduleRecovery(now time.Time) {
 	r := &a.recovery
 	if !a.interactive() {
 		r.recent = nil
 	}
-	items := a.visibleMissing(time.Now())
+	items := a.visibleMissing(now)
 	if len(items) == 0 {
 		r.stop()
 		return
@@ -138,9 +141,11 @@ func (a *app) finishRecovery(err error) {
 	if r.recent == nil || len(r.recent) >= 256 {
 		r.recent = make(map[mediaKey]mediaAttempt)
 	}
-	attempt := mediaAttempt{until: time.Now().Add(2 * time.Minute), label: "Sin copia"}
+	attempt := mediaAttempt{until: time.Now().Add(2 * time.Minute), label: "Sin copia", note: " · Sin copia", noteW: 12}
 	if err != nil && !errors.Is(err, model.ErrNotFound) {
 		attempt.label = "Móvil sin respuesta"
+		attempt.note = " · Móvil sin respuesta"
+		attempt.noteW = 22
 	}
 	for _, m := range r.items {
 		r.recent[mediaKey{m.ChatID, m.ID}] = attempt

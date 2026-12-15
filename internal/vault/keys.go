@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/zalando/go-keyring"
@@ -69,18 +68,33 @@ func (p *Profile) metadata() (mode, id string, err error) {
 		return "", "", ErrPath
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 100))
-	if err != nil {
+	var buf [64]byte
+	n, err := io.ReadFull(f, buf[:])
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		return "", "", ErrPath
 	}
-	mode, id, _ = strings.Cut(string(data), ":")
-	if (mode != ringMode && mode != passwordMode) || len(id) != 32 {
+	data := buf[:n]
+	sep := bytes.IndexByte(data, ':')
+	if sep < 0 {
 		return "", "", ErrDamaged
 	}
-	if _, err = hex.DecodeString(id); err != nil {
+	switch string(data[:sep]) {
+	case ringMode:
+		mode = ringMode
+	case passwordMode:
+		mode = passwordMode
+	default:
 		return "", "", ErrDamaged
 	}
-	return mode, id, nil
+	rawID := data[sep+1:]
+	if len(rawID) != 32 {
+		return "", "", ErrDamaged
+	}
+	var decoded [16]byte
+	if _, err = hex.Decode(decoded[:], rawID); err != nil {
+		return "", "", ErrDamaged
+	}
+	return mode, string(rawID), nil
 }
 
 func passwordKey(prompt Prompt, salt string, create bool) ([32]byte, error) {
@@ -112,7 +126,11 @@ func ringKey(id string) ([32]byte, error) {
 	if err != nil || len(raw) != 64 {
 		return key, ErrKeyring
 	}
-	if _, err := hex.Decode(key[:], []byte(raw)); err != nil || key == [32]byte{} {
+	var rawBuf [64]byte
+	copy(rawBuf[:], raw)
+	defer clear(rawBuf[:])
+	if _, err := hex.Decode(key[:], rawBuf[:]); err != nil || key == [32]byte{} {
+		clear(key[:])
 		return [32]byte{}, ErrKeyring
 	}
 	return key, nil

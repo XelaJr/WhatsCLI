@@ -6,9 +6,11 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +33,7 @@ type Options struct {
 	Exclusive bool
 	Share     bool
 	ShareSend bool
+	OneShot   bool
 }
 
 type Session struct {
@@ -38,6 +41,7 @@ type Session struct {
 	Display   model.DisplayStore
 	ReadOnly  bool
 	Remote    bool
+	localReal bool
 	profile   *vault.Profile
 	tmp       string
 	store     *store.Store
@@ -48,6 +52,19 @@ type Session struct {
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 	closeErr  error
+}
+
+type sessionDBStore interface {
+	SessionDB() *sql.DB
+}
+
+func sessionDB(st *store.Store) *sql.DB {
+	if sdb, ok := any(st).(sessionDBStore); ok {
+		if db := sdb.SessionDB(); db != nil {
+			return db
+		}
+	}
+	return st.DB()
 }
 
 var (
@@ -148,30 +165,60 @@ func (s *Session) open(ctx context.Context, o Options) error {
 			return ErrDatabase
 		}
 	} else {
+		s.localReal = true
 		s.Display = s.store
-		s.wa, err = wa.New(ctx, s.store.DB(), core)
-		if err != nil {
-			return ErrAccount
-		}
-		linked := s.wa.Linked()
-		if !linked {
-			// A revoked device can leave stale cache rows, e.g. after a
-			// crash. No second account may inherit those rows.
-			if err := s.store.Clear(ctx); err != nil {
-				return ErrDatabase
+		db := sessionDB(s.store)
+		if !o.Online && !o.AllowPair {
+			var devices int
+			err := db.QueryRowContext(ctx, "SELECT count(*) FROM whatsmeow_device").Scan(&devices)
+			if err != nil {
+				if strings.Contains(err.Error(), "no such table") {
+					devices = 0
+				} else {
+					return ErrAccount
+				}
 			}
-		}
-		core.Attach(s.wa, model.Status{Linked: linked, State: "offline"})
-		if o.Online {
-			if err = s.wa.Start(ctx, o.AllowPair); err != nil {
-				return err
+			var linked bool
+			switch devices {
+			case 0:
+				// A revoked device can leave stale cache rows, e.g. after a
+				// crash. No second account may inherit those rows.
+				if err := s.store.Clear(ctx); err != nil {
+					return ErrDatabase
+				}
+			case 1:
+				linked = true
+			default:
+				return ErrAccount
+			}
+			core.Attach(nil, model.Status{Linked: linked, State: "offline"})
+		} else {
+			s.wa, err = wa.New(ctx, db, core)
+			if err != nil {
+				return ErrAccount
+			}
+			linked := s.wa.Linked()
+			if !linked {
+				// A revoked device can leave stale cache rows, e.g. after a
+				// crash. No second account may inherit those rows.
+				if err := s.store.Clear(ctx); err != nil {
+					return ErrDatabase
+				}
+			}
+			core.Attach(s.wa, model.Status{Linked: linked, State: "offline"})
+			if o.Online {
+				if err = s.wa.Start(ctx, o.AllowPair); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	// Prime expiry metadata synchronously on the already-open connection so the
-	// background expiry worker hits cache instead of opening a second connection.
-	_, _ = s.store.NextExpiry(ctx)
-	s.wg.Go(func() { core.RunExpiry(ctx) })
+	if !o.OneShot {
+		// Prime expiry metadata synchronously on the already-open connection so the
+		// background expiry worker hits cache instead of opening a second connection.
+		_, _ = s.store.NextExpiry(ctx)
+		s.wg.Go(func() { core.RunExpiry(ctx) })
+	}
 	if o.Share {
 		s.server, err = local.Listen(ctx, p.Socket(), core, o.ShareSend)
 		if err != nil {
@@ -181,9 +228,31 @@ func (s *Session) open(ctx context.Context, o Options) error {
 	return nil
 }
 
+func connectRemote(ctx context.Context, path string, o Options) (*local.Client, error) {
+	if o.OneShot && !o.Online {
+		return local.ConnectOneShot(ctx, path, o.Demo)
+	}
+	remote, err := local.Connect(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if remote.Demo != o.Demo {
+		_ = remote.Close()
+		return nil, model.ErrForbidden
+	}
+	return remote, nil
+}
+
 // claim can join an opt-in shared owner or wait briefly for another short
 // command to finish. Nothing falls back to a second network connection.
 func claim(ctx context.Context, p *vault.Profile, o Options) (*local.Client, error) {
+	if !o.Exclusive && !o.Share {
+		if remote, err := connectRemote(ctx, p.Socket(), o); err == nil {
+			return remote, nil
+		} else if errors.Is(err, model.ErrForbidden) {
+			return nil, err
+		}
+	}
 	for i := 0; ; i++ {
 		err := p.Lock()
 		if err == nil {
@@ -192,12 +261,10 @@ func claim(ctx context.Context, p *vault.Profile, o Options) (*local.Client, err
 		if !errors.Is(err, vault.ErrBusy) || o.Exclusive || o.Share {
 			return nil, err
 		}
-		if remote, err := local.Connect(ctx, p.Socket()); err == nil {
-			if remote.Demo != o.Demo {
-				_ = remote.Close()
-				return nil, model.ErrForbidden
-			}
+		if remote, err := connectRemote(ctx, p.Socket(), o); err == nil {
 			return remote, nil
+		} else if errors.Is(err, model.ErrForbidden) {
+			return nil, err
 		}
 		if i >= 5 {
 			return nil, vault.ErrBusy
@@ -211,11 +278,14 @@ func claim(ctx context.Context, p *vault.Profile, o Options) (*local.Client, err
 }
 
 func (s *Session) Logout(ctx context.Context) error {
-	if s.wa == nil || s.server != nil {
+	if !s.localReal || s.server != nil {
 		return model.ErrForbidden
 	}
 	if err := service.WaitReady(ctx, s.API, false); err != nil {
 		return err
+	}
+	if s.wa == nil {
+		return model.ErrOffline
 	}
 	if err := s.wa.Logout(ctx); err != nil {
 		return ErrLogout
@@ -263,7 +333,7 @@ func (s *Session) Close() error {
 			s.closeErr = ErrClose
 		}
 		if s.profile != nil {
-			if s.wa != nil && !s.Remote && s.closeErr == nil {
+			if s.localReal && !s.Remote && s.closeErr == nil {
 				st, _ := s.API.Status(context.Background())
 				if st.State == "logged_out" {
 					s.closeErr = s.profile.Erase()

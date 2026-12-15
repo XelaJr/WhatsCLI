@@ -148,3 +148,54 @@ func TestRejectUnexpectedMethods(t *testing.T) {
 		t.Fatal("logout over shared channel", err)
 	}
 }
+
+func TestConnectOneShotAndDemoGuard(t *testing.T) {
+	ctx := t.Context()
+	path := socket(t)
+	api := &stub{changes: make(chan struct{}, 1)}
+	s, err := Listen(ctx, path, api, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Matching demo=false succeeds in 1 RTT and pins generation for subsequent calls.
+	c, err := ConnectOneShot(ctx, path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	st, err := c.Status(ctx)
+	if err != nil || st.State != "pairing" || st.QR != "" {
+		t.Fatalf("one-shot status failed: %+v %v", st, err)
+	}
+	if !c.Writable || c.Demo {
+		t.Fatalf("one-shot did not populate host capabilities: writable=%v demo=%v", c.Writable, c.Demo)
+	}
+	page, err := c.Chats(ctx, model.ChatQuery{})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Name != "Café" {
+		t.Fatalf("follow-up call on pinned one-shot client failed: %+v %v", page, err)
+	}
+
+	// Mismatched demo=true is rejected BEFORE executing the method on the server.
+	wrong, err := ConnectOneShot(ctx, path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wrong.Close()
+	if _, err := wrong.Status(ctx); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("demo mismatch not rejected: %v", err)
+	}
+
+	// Concurrent Close + calls must be race-free.
+	c2, err := ConnectOneShot(ctx, path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { _, _ = c2.Chats(ctx, model.ChatQuery{}) })
+	}
+	wg.Go(func() { _ = c2.Close() })
+	wg.Wait()
+}

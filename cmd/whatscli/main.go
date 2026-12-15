@@ -1,12 +1,9 @@
 package main
 
 import (
-	"context"
 	"os"
-	"os/signal"
 	"runtime/debug"
 	"strings"
-	"syscall"
 
 	"github.com/XelaJr/WhatsCLI/internal/cli"
 )
@@ -25,8 +22,5 @@ func buildVersion() string {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	exit := cli.Run(ctx, os.Args[1:], buildVersion())
-	stop()
-	os.Exit(exit)
+	os.Exit(cli.RunMain(os.Args[1:], buildVersion))
 }

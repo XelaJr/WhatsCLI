@@ -5,6 +5,21 @@ import (
 	"unicode/utf8"
 )
 
+// asciiFold is a 128-byte (2 cache lines) fast-path fold table for ASCII bytes.
+// 0 means delimiter; non-zero is the lowercased ASCII byte.
+var asciiFold = [128]byte{
+	'0': '0', '1': '1', '2': '2', '3': '3', '4': '4',
+	'5': '5', '6': '6', '7': '7', '8': '8', '9': '9',
+	'A': 'a', 'B': 'b', 'C': 'c', 'D': 'd', 'E': 'e', 'F': 'f', 'G': 'g',
+	'H': 'h', 'I': 'i', 'J': 'j', 'K': 'k', 'L': 'l', 'M': 'm', 'N': 'n',
+	'O': 'o', 'P': 'p', 'Q': 'q', 'R': 'r', 'S': 's', 'T': 't', 'U': 'u',
+	'V': 'v', 'W': 'w', 'X': 'x', 'Y': 'y', 'Z': 'z',
+	'a': 'a', 'b': 'b', 'c': 'c', 'd': 'd', 'e': 'e', 'f': 'f', 'g': 'g',
+	'h': 'h', 'i': 'i', 'j': 'j', 'k': 'k', 'l': 'l', 'm': 'm', 'n': 'n',
+	'o': 'o', 'p': 'p', 'q': 'q', 'r': 'r', 's': 's', 't': 't', 'u': 'u',
+	'v': 'v', 'w': 'w', 'x': 'x', 'y': 'y', 'z': 'z',
+}
+
 // latinFold mirrors SQLite FTS4 unicode61 "remove_diacritics=2" for all 256
 // ASCII and Latin-1 code points. 0 means delimiter; non-zero is the folded rune.
 var latinFold = [256]rune{
@@ -67,6 +82,36 @@ func isSafeDelimiter(r rune) bool {
 	return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.Is(unicode.Mn, r) && !unicode.Is(unicode.Co, r)
 }
 
+// skipToken advances past the remaining runes of a non-matching token until
+// the next delimiter (which is also consumed) or end of string. Returns ok=false
+// if an exotic non-Latin-1 token/diacritic rune is encountered.
+func skipToken(body string, i int) (int, bool) {
+	n := len(body)
+	for i < n {
+		b := body[i]
+		if b < utf8.RuneSelf {
+			if asciiFold[b] == 0 {
+				return i + 1, true
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(body[i:])
+		if r < 0x100 {
+			if latinFold[r] == 0 {
+				return i + sz, true
+			}
+			i += sz
+			continue
+		}
+		if isSafeDelimiter(r) {
+			return i + sz, true
+		}
+		return i, false
+	}
+	return i, true
+}
+
 // matchesASCIIWords checks whether body matches every ASCII prefix word under
 // SQLite FTS4 unicode61 "remove_diacritics=2" semantics. It returns ok=false
 // whenever body contains non-Latin-1 word/diacritic characters so callers can
@@ -75,21 +120,24 @@ func matchesASCIIWords(body string, words []string) (matched, ok bool) {
 	if body == "" {
 		return false, true
 	}
-	n := len(body)
 	if len(words) == 1 {
 		return matchesSingleASCIIWord(body, words[0])
 	}
+	n := len(body)
 	wantMask := uint16(1<<len(words)) - 1
 	var foundMask uint16
 	i := 0
 	for i < n {
 		// Skip delimiters.
 		var f rune
+		var firstSize int
 		for i < n {
 			b := body[i]
 			if b < utf8.RuneSelf {
-				f = latinFold[b]
-				if f != 0 {
+				af := asciiFold[b]
+				if af != 0 {
+					f = rune(af)
+					firstSize = 1
 					break
 				}
 				i++
@@ -97,8 +145,10 @@ func matchesASCIIWords(body string, words []string) (matched, ok bool) {
 			}
 			r, sz := utf8.DecodeRuneInString(body[i:])
 			if r < 0x100 {
-				f = latinFold[r]
-				if f != 0 {
+				lf := latinFold[r]
+				if lf != 0 {
+					f = lf
+					firstSize = sz
 					break
 				}
 				i += sz
@@ -112,8 +162,8 @@ func matchesASCIIWords(body string, words []string) (matched, ok bool) {
 		if i >= n {
 			break
 		}
+		i += firstSize
 		// Match token start against all not-yet-found words.
-		// Track per-word prefix match position using a tiny stack array.
 		var active [MaxQueryWords]int
 		activeCount := 0
 		for wi, w := range words {
@@ -132,20 +182,21 @@ func matchesASCIIWords(body string, words []string) (matched, ok bool) {
 				}
 			}
 		}
-		// Advance past the first rune of the token.
-		if body[i] < utf8.RuneSelf {
-			i++
-		} else {
-			_, sz := utf8.DecodeRuneInString(body[i:])
-			i += sz
+		if activeCount == 0 {
+			var tokOK bool
+			i, tokOK = skipToken(body, i)
+			if !tokOK {
+				return false, false
+			}
+			continue
 		}
-		// Consume the rest of the token.
+		// Consume the rest of the token while at least one word is active.
 		for i < n {
 			var cf rune
 			var sz int
 			b := body[i]
 			if b < utf8.RuneSelf {
-				cf = latinFold[b]
+				cf = rune(asciiFold[b])
 				sz = 1
 			} else {
 				r, size := utf8.DecodeRuneInString(body[i:])
@@ -158,34 +209,39 @@ func matchesASCIIWords(body string, words []string) (matched, ok bool) {
 					return false, false
 				}
 			}
+			i += sz
 			if cf == 0 {
-				i += sz
 				break
 			}
-			i += sz
-			if activeCount > 0 {
-				for wi, w := range words {
-					pos := active[wi]
-					if pos == 0 {
-						continue
-					}
-					if rune(w[pos]) == cf {
-						pos++
-						if pos == len(w) {
-							foundMask |= 1 << wi
-							active[wi] = 0
-							activeCount--
-							if foundMask == wantMask {
-								return true, true
-							}
-						} else {
-							active[wi] = pos
-						}
-					} else {
+			for wi, w := range words {
+				pos := active[wi]
+				if pos == 0 {
+					continue
+				}
+				if rune(w[pos]) == cf {
+					pos++
+					if pos == len(w) {
+						foundMask |= 1 << wi
 						active[wi] = 0
 						activeCount--
+						if foundMask == wantMask {
+							return true, true
+						}
+					} else {
+						active[wi] = pos
 					}
+				} else {
+					active[wi] = 0
+					activeCount--
 				}
+			}
+			if activeCount == 0 {
+				var tokOK bool
+				i, tokOK = skipToken(body, i)
+				if !tokOK {
+					return false, false
+				}
+				break
 			}
 		}
 	}
@@ -200,11 +256,14 @@ func matchesSingleASCIIWord(body, word string) (matched, ok bool) {
 	for i < n {
 		// Skip delimiters.
 		var f rune
+		var firstSize int
 		for i < n {
 			b := body[i]
 			if b < utf8.RuneSelf {
-				f = latinFold[b]
-				if f != 0 {
+				af := asciiFold[b]
+				if af != 0 {
+					f = rune(af)
+					firstSize = 1
 					break
 				}
 				i++
@@ -212,8 +271,10 @@ func matchesSingleASCIIWord(body, word string) (matched, ok bool) {
 			}
 			r, sz := utf8.DecodeRuneInString(body[i:])
 			if r < 0x100 {
-				f = latinFold[r]
-				if f != 0 {
+				lf := latinFold[r]
+				if lf != 0 {
+					f = lf
+					firstSize = sz
 					break
 				}
 				i += sz
@@ -227,29 +288,25 @@ func matchesSingleASCIIWord(body, word string) (matched, ok bool) {
 		if i >= n {
 			break
 		}
-		pos := 0
-		if f == w0 {
-			if wlen == 1 {
-				// Still ensure token doesn't hit an uncertain rune? Actually a
-				// matched 1-char prefix at a real token start is ALWAYS a prefix
-				// match in unicode61 even if trailing runes follow, because
-				// diacritics only drop/keep letters after position 0!
-				return true, true
+		i += firstSize
+		if f != w0 {
+			var tokOK bool
+			i, tokOK = skipToken(body, i)
+			if !tokOK {
+				return false, false
 			}
-			pos = 1
+			continue
 		}
-		if body[i] < utf8.RuneSelf {
-			i++
-		} else {
-			_, sz := utf8.DecodeRuneInString(body[i:])
-			i += sz
+		if wlen == 1 {
+			return true, true
 		}
+		pos := 1
 		for i < n {
 			var cf rune
 			var sz int
 			b := body[i]
 			if b < utf8.RuneSelf {
-				cf = latinFold[b]
+				cf = rune(asciiFold[b])
 				sz = 1
 			} else {
 				r, size := utf8.DecodeRuneInString(body[i:])
@@ -262,20 +319,22 @@ func matchesSingleASCIIWord(body, word string) (matched, ok bool) {
 					return false, false
 				}
 			}
+			i += sz
 			if cf == 0 {
-				i += sz
 				break
 			}
-			i += sz
-			if pos > 0 {
-				if rune(word[pos]) == cf {
-					pos++
-					if pos == wlen {
-						return true, true
-					}
-				} else {
-					pos = 0
+			if rune(word[pos]) == cf {
+				pos++
+				if pos == wlen {
+					return true, true
 				}
+			} else {
+				var tokOK bool
+				i, tokOK = skipToken(body, i)
+				if !tokOK {
+					return false, false
+				}
+				break
 			}
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -245,8 +246,9 @@ func TestLatePreviewCannotSurviveNavigationOrPrivacy(t *testing.T) {
 			t.Setenv("NO_COLOR", "")
 			a, s, _ := fixture(t, 100, 24)
 			started := make(chan struct{})
+			var startOnce sync.Once
 			a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
-				close(started)
+				startOnce.Do(func() { close(started) })
 				<-ctx.Done()
 				return model.ImageData{Bytes: m.Media.Thumbnail, Size: size}, nil
 			})

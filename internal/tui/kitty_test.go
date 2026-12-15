@@ -265,7 +265,7 @@ func TestKittyInlineTransfersFollowVisibleRows(t *testing.T) {
 func transmittedImage(t testing.TB, raw []byte) image.Image {
 	t.Helper()
 	var encoded []byte
-	var w, h int
+	var w, h, bpp int
 	for _, chunk := range bytes.Split(raw, []byte("\x1b_G")) {
 		cmd, _, _ := bytes.Cut(chunk, []byte("\x1b\\"))
 		header, data, ok := bytes.Cut(cmd, []byte(";"))
@@ -279,6 +279,12 @@ func transmittedImage(t testing.TB, raw []byte) image.Image {
 			if _, err := fmt.Sscanf(string(header), "a=t,f=24,s=%d,v=%d,", &w, &h); err != nil {
 				t.Fatal(err)
 			}
+			bpp = 3
+		} else if bytes.HasPrefix(header, []byte("a=t,f=32,")) {
+			if _, err := fmt.Sscanf(string(header), "a=t,f=32,s=%d,v=%d,", &w, &h); err != nil {
+				t.Fatal(err)
+			}
+			bpp = 4
 		}
 		var err error
 		encoded, err = base64.StdEncoding.AppendDecode(encoded, data)
@@ -287,8 +293,11 @@ func transmittedImage(t testing.TB, raw []byte) image.Image {
 		}
 	}
 	if w > 0 && h > 0 {
-		if len(encoded) != w*h*3 {
-			t.Fatal("invalid RGB24 frame size")
+		if len(encoded) != w*h*bpp {
+			t.Fatal("invalid raw frame size")
+		}
+		if bpp == 4 {
+			return &image.NRGBA{Pix: encoded, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
 		}
 		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
 		for i, j := 0, 0; i < len(encoded); i, j = i+3, j+4 {
@@ -633,4 +642,118 @@ func TestViewerReusesDownloadedSticker(t *testing.T) {
 	if a.history.detail.full != nil || a.history.previews != nil || len(a.p.graphics.last) != 0 {
 		t.Fatal("cached sticker remained after turning off previews")
 	}
+}
+
+func TestKittyGPUCacheReusesPixelsAcrossScrollAndF4AndPurgesOnPrivacy(t *testing.T) {
+	a, _, _, tty := nativeViewer(t)
+	finishTransfer(t, a)
+	tty.Reset()
+	// Return from F4 should reuse the inline thumbnails cached in Kitty GPU memory
+	// (a=d,d=i on hide, a=p on restore, zero a=t retransmission), while still
+	// freeing the full-res viewer image with a=d,d=I.
+	press(a, tcell.KeyF4)
+	a.draw()
+	finishPreviews(t, a)
+	finishTransfer(t, a)
+	tty.Reset()
+
+	press(a, tcell.KeyEsc)
+	a.draw()
+	out := tty.String()
+	if !strings.Contains(out, "a=d,d=I") {
+		t.Fatal("closing F4 did not free full-resolution image data")
+	}
+	if strings.Contains(out, "a=t,") {
+		t.Fatalf("closing F4 retransmitted cached inline thumbnails: %q", out)
+	}
+	if strings.Count(out, "a=p,") < 2 {
+		t.Fatalf("closing F4 did not re-place cached inline thumbnails: %q", out)
+	}
+
+	// Scroll both images off-screen and back: zero pixel retransmission.
+	tty.Reset()
+	a.scroll(20)
+	a.draw()
+	if strings.Contains(tty.String(), "a=t,") {
+		t.Fatal("scrolling off-screen transmitted image data")
+	}
+	tty.Reset()
+	a.newest()
+	a.draw()
+	if strings.Contains(tty.String(), "a=t,") {
+		t.Fatalf("scrolling back retransmitted cached inline thumbnails: %q", tty.String())
+	}
+
+	// Privacy blur must free all placements AND resident GPU cache entries with d=I.
+	tty.Reset()
+	a.event(tcell.NewEventFocus(false))
+	a.draw()
+	if strings.Count(tty.String(), "a=d,d=I") < 2 || len(a.p.graphics.resident) != 0 {
+		t.Fatalf("privacy blur left GPU-cached images resident: %q (resident=%d)", tty.String(), len(a.p.graphics.resident))
+	}
+}
+
+func TestSessionPreviewCacheInstantChatSwitchAndPrivacyWipe(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	a, _, api := fixture(t, 110, 36)
+	calls := 0
+	a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+		calls++
+		return api.LoadImage(ctx, m, size)
+	})
+	press(a, tcell.KeyF2)
+	a.draw()
+	finishPreviews(t, a)
+	if calls != 2 || len(a.history.shown) != 2 {
+		t.Fatalf("expected 2 initial loads, got calls=%d shown=%d", calls, len(a.history.shown))
+	}
+
+	// Switch to chat 1 and back to chat 0: previews must restore instantly from RAM cache.
+	press(a, tcell.KeyDown)
+	refresh(t, a)
+	press(a, tcell.KeyUp)
+	refresh(t, a)
+	if calls != 2 || len(a.history.shown) != 2 || a.previews.busy {
+		t.Fatalf("chat switch did not restore cached previews instantaneously: calls=%d shown=%d busy=%v", calls, len(a.history.shown), a.previews.busy)
+	}
+
+	// Turning F2 off must wipe the session preview cache completely.
+	press(a, tcell.KeyF2)
+	a.draw()
+	if len(a.previewCache.entries) != 0 {
+		t.Fatal("session preview cache survived F2 disable")
+	}
+}
+
+func TestParallelPreviewsAvoidHeadOfLineBlocking(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	a, _, api := fixture(t, 110, 36)
+	h := &a.history
+	stickerID := h.items[len(h.items)-2].ID
+	blockSticker := make(chan struct{})
+	defer close(blockSticker)
+	a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+		if m.ID == stickerID {
+			select {
+			case <-blockSticker:
+			case <-ctx.Done():
+				return model.ImageData{}, ctx.Err()
+			}
+		}
+		return api.LoadImage(ctx, m, size)
+	})
+	press(a, tcell.KeyF2)
+	a.draw()
+	// Even while the newest sticker is stalled, the photo above it finishes immediately.
+	r := take(t, a.previews.done)
+	if r.message.ID == stickerID || r.err != nil {
+		t.Fatalf("blocked sticker stalled the other visible photo: got %+v", r)
+	}
+	a.previewReady(r)
+	a.draw()
+	if len(h.shown) != 1 || h.shown[0].id == stickerID {
+		t.Fatalf("photo was not rendered while sticker was still loading: %+v", h.shown)
+	}
+	press(a, tcell.KeyF2)
+	a.draw()
 }

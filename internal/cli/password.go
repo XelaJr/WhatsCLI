@@ -12,12 +12,21 @@ import (
 	"golang.org/x/term"
 )
 
-func (o options) keys(ctx context.Context, interactive bool) vault.Keys {
+func (o options) keys(ctx context.Context, interactive func() bool, allowCreate bool) vault.Keys {
+	if o.demo {
+		return vault.Keys{}
+	}
 	opts := vault.Keys{UsePassword: o.password || o.passwordFD >= 3}
 	if o.passwordFD >= 3 {
 		opts.Prompt = func(bool) ([]byte, error) { return passwordFD(ctx, o.passwordFD) }
-	} else if interactive && !o.json && o.cmd != "mcp" {
+	} else if !o.json && o.cmd != "mcp" {
+		if allowCreate && !interactive() {
+			return opts
+		}
 		opts.Prompt = func(create bool) ([]byte, error) {
+			if !allowCreate && !interactive() {
+				return nil, vault.ErrPassword
+			}
 			f, err := os.OpenFile(consoleInput, os.O_RDWR, 0)
 			if err != nil {
 				return nil, vault.ErrPassword

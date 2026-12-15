@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -23,18 +24,49 @@ func Local(path string) bool {
 	return err == nil && windows.GetDriveType(root) == windows.DRIVE_FIXED
 }
 
+type processIdentity struct {
+	user     *windows.Tokenuser
+	sid      *windows.SID
+	sidStr   string
+	elevated bool
+	err      error
+}
+
+var (
+	procIDOnce sync.Once
+	procID     processIdentity
+)
+
+func currentProcessIdentity() (*processIdentity, error) {
+	procIDOnce.Do(func() {
+		token := windows.GetCurrentProcessToken()
+		user, err := token.GetTokenUser()
+		if err != nil {
+			procID.err = err
+			return
+		}
+		procID.user = user
+		procID.sid = user.User.Sid
+		procID.sidStr = user.User.Sid.String()
+		procID.elevated = token.IsElevated()
+	})
+	if procID.err != nil {
+		return nil, procID.err
+	}
+	return &procID, nil
+}
+
 func mkdir(dir string) error {
 	if !Local(dir) {
 		return os.ErrPermission
 	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	id, err := currentProcessIdentity()
 	if err != nil {
 		return err
 	}
-	sid := user.User.Sid.String()
 	// Protect the DACL at creation, before writing any data. Both files and
 	// subdirectories (including SQLCipher's WAL and SHM) inherit these ACEs.
-	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;" + sid + ")(A;OICI;FA;;;SY)")
+	sd, err := windows.SecurityDescriptorFromString("O:" + id.sidStr + "D:P(A;OICI;FA;;;" + id.sidStr + ")(A;OICI;FA;;;SY)")
 	if err != nil {
 		return err
 	}
@@ -127,8 +159,7 @@ func checkHandle(h windows.Handle, dir bool) bool {
 	if err != nil {
 		return false
 	}
-	token := windows.GetCurrentProcessToken()
-	user, err := token.GetTokenUser()
+	id, err := currentProcessIdentity()
 	if err != nil {
 		return false
 	}
@@ -136,7 +167,7 @@ func checkHandle(h windows.Handle, dir bool) bool {
 	// Elevated Windows processes assign BUILTIN\Administrators as the default
 	// owner of newly created files (SQLCipher, temp files) even inside a
 	// user-owned directory with a protected user-only DACL.
-	if err != nil || owner == nil || (!owner.Equals(user.User.Sid) && !(token.IsElevated() && owner.IsWellKnown(windows.WinBuiltinAdministratorsSid))) {
+	if err != nil || owner == nil || (!owner.Equals(id.sid) && !(id.elevated && owner.IsWellKnown(windows.WinBuiltinAdministratorsSid))) {
 		return false
 	}
 	dacl, _, err := sd.DACL()
@@ -156,7 +187,7 @@ func checkHandle(h windows.Handle, dir bool) bool {
 			continue
 		case windows.ACCESS_ALLOWED_ACE_TYPE:
 			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-			if sid.Equals(user.User.Sid) {
+			if sid.Equals(id.sid) {
 				userAccess = userAccess || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0
 				childAccess = childAccess || ace.Header.AceFlags&windows.OBJECT_INHERIT_ACE != 0
 			} else if !sid.IsWellKnown(windows.WinLocalSystemSid) && !sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {

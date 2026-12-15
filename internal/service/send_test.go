@@ -196,3 +196,157 @@ func TestWaitForPendingChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type fastIndex struct {
+	testIndex
+	markChanged   bool
+	markCalls     int
+	mediaDLCalls  int
+	mediaAllCalls int
+	batchMsgCalls int
+	batchChatCall int
+}
+
+func (f *fastIndex) MarkReadChanged(_ context.Context, id string) (bool, error) {
+	f.markCalls++
+	if id != chatID {
+		return false, model.ErrNotFound
+	}
+	return f.markChanged, nil
+}
+func (f *fastIndex) Media(_ context.Context, _ model.Message) (model.Media, error) {
+	f.mediaAllCalls++
+	return model.Media{Thumbnail: []byte("thumb"), Download: []byte("dl")}, nil
+}
+func (f *fastIndex) MediaDownload(_ context.Context, _ model.Message) ([]byte, error) {
+	f.mediaDLCalls++
+	return []byte("dl"), nil
+}
+func (f *fastIndex) Message(_ context.Context, chat, id string) (model.Message, error) {
+	return model.Message{ID: id, ChatID: chat, Kind: "image", Timestamp: 100, SenderID: chat}, nil
+}
+func (f *fastIndex) MessagesByID(_ context.Context, chat string, ids []string) ([]model.Message, error) {
+	f.batchMsgCalls++
+	out := make([]model.Message, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, model.Message{ID: id, ChatID: chat, Kind: "image", Timestamp: 100, SenderID: chat, MediaMissing: true})
+	}
+	return out, nil
+}
+func (f *fastIndex) RestoreMedia(context.Context, []model.Message) error { return nil }
+func (f *fastIndex) ChatsByIDs(_ context.Context, ids []string) ([]model.Chat, error) {
+	f.batchChatCall++
+	out := make([]model.Chat, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, model.Chat{ID: id, Name: "Chat " + id})
+	}
+	return out, nil
+}
+
+type fullTransport struct {
+	testTransport
+	warmCalls atomic.Int32
+}
+
+func (t *fullTransport) DownloadImage(_ context.Context, ref []byte) ([]byte, error) {
+	return append([]byte("img:"), ref...), nil
+}
+func (t *fullTransport) RequestMedia(_ context.Context, items []model.Message) (map[string]*model.Media, error) {
+	out := make(map[string]*model.Media, len(items))
+	for _, m := range items {
+		out[m.ID] = &model.Media{Thumbnail: []byte("t")}
+	}
+	return out, nil
+}
+func (t *fullTransport) WarmMedia(context.Context) { t.warmCalls.Add(1) }
+
+func TestServiceFastPaths(t *testing.T) {
+	ctx := t.Context()
+	// 1. Subscribe on canceled ctx returns closed channel immediately.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	db := &fastIndex{}
+	s := New(db)
+	select {
+	case _, ok := <-s.Subscribe(canceled):
+		if ok {
+			t.Fatal("expected closed channel for canceled context")
+		}
+	default:
+		t.Fatal("Subscribe blocked on canceled context")
+	}
+
+	// 2. Expiry signal only fires for batches with expiring/edited/deleted items or chat timers.
+	tx := &fullTransport{}
+	s.Attach(tx, model.Status{Linked: true, Online: true, Synced: true, State: "online"})
+	if err := s.Apply(ctx, model.Batch{Messages: []model.Message{{ID: "m1", ChatID: chatID, Text: "normal"}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.expiry:
+		t.Fatal("non-expiring batch signaled RunExpiry")
+	default:
+	}
+	if err := s.Apply(ctx, model.Batch{Messages: []model.Message{{ID: "m2", ChatID: chatID, ExpiresAt: 9999999999}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.expiry:
+	default:
+		t.Fatal("expiring batch did not signal RunExpiry")
+	}
+
+	// 3. MarkRead uses fastMarkReadStore and only notifies when changed.
+	sub := s.Subscribe(ctx)
+	db.markChanged = false
+	if err := s.MarkRead(ctx, chatID); err != nil || db.markCalls != 1 {
+		t.Fatalf("MarkRead unchanged failed: %v %d", err, db.markCalls)
+	}
+	select {
+	case <-sub:
+		t.Fatal("unchanged MarkRead notified subscribers")
+	default:
+	}
+	db.markChanged = true
+	if err := s.MarkRead(ctx, chatID); err != nil || db.markCalls != 2 {
+		t.Fatalf("MarkRead changed failed: %v %d", err, db.markCalls)
+	}
+	select {
+	case <-sub:
+	default:
+		t.Fatal("changed MarkRead did not notify subscribers")
+	}
+
+	// 4. LoadImage(FullSize) uses downloadOnlyMediaStore without calling Media.
+	imgMsg := model.Message{ID: "img1", ChatID: chatID, Kind: "image", Timestamp: 100, SenderID: chatID}
+	gotImg, err := s.LoadImage(ctx, imgMsg, model.FullSize)
+	if err != nil || string(gotImg.Bytes) != "img:dl" || db.mediaDLCalls != 1 || db.mediaAllCalls != 0 {
+		t.Fatalf("FullSize did not use MediaDownload: %q %v dl=%d all=%d", gotImg.Bytes, err, db.mediaDLCalls, db.mediaAllCalls)
+	}
+
+	// 5. RecoverMedia batches lookups via MessagesByID.
+	missing := []model.Message{
+		{ID: "a", ChatID: chatID, Kind: "image", Timestamp: 100, SenderID: chatID, MediaMissing: true},
+		{ID: "b", ChatID: chatID, Kind: "image", Timestamp: 100, SenderID: chatID, MediaMissing: true},
+	}
+	if err := s.RecoverMedia(ctx, missing); err != nil || db.batchMsgCalls != 1 {
+		t.Fatalf("RecoverMedia did not batch MessagesByID: %v calls=%d", err, db.batchMsgCalls)
+	}
+
+	// 6. ChatsByIDs batches via batchChatsStore.
+	chats, err := s.ChatsByIDs(ctx, []string{chatID, "34600000001@s.whatsapp.net"})
+	if err != nil || len(chats) != 2 || db.batchChatCall != 1 {
+		t.Fatalf("ChatsByIDs failed: %+v %v calls=%d", chats, err, db.batchChatCall)
+	}
+
+	// 7. WarmMedia forwards only when linked+online+synced+!demo.
+	s.WarmMedia(ctx)
+	if tx.warmCalls.Load() != 1 {
+		t.Fatalf("WarmMedia not forwarded: %d", tx.warmCalls.Load())
+	}
+	s.SetStatus(model.Status{Linked: true, Online: true, Synced: true, Demo: true, State: "online"})
+	s.WarmMedia(ctx)
+	if tx.warmCalls.Load() != 1 {
+		t.Fatal("WarmMedia called in demo mode")
+	}
+}

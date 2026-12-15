@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -54,40 +55,45 @@ func (p output) writeJSON(v envelope) error {
 	}
 	// encoding/json already escapes ASCII controls < 0x20. Escape 0x7f, C1 and
 	// bidi controls too, without changing the value decoded by JSON consumers.
-	// Fast path avoids extra copies when raw is already clean (common case).
+	// Fast path avoids extra copies and rune decoding: among UTF-8 sequences
+	// >= 0x80, only lead bytes 0xc2 (U+0080..009F), 0xd8 (U+061C), and 0xe2
+	// (U+200E..200F, U+202A..202E, U+2066..2069) can be C1 or bidi controls,
+	// and none of those bytes can appear as UTF-8 continuation bytes.
 	n := len(raw)
 	i := 0
 	for i < n {
 		b := raw[i]
-		if b >= ' ' && b <= '~' {
-			i++
-			continue
-		}
-		if b < utf8.RuneSelf {
+		if b < ' ' || b == 0x7f {
 			break
 		}
-		if b == 0xc2 && i+1 < n {
-			if raw[i+1] >= 0xa0 && raw[i+1] <= 0xbf {
-				i += 2
-				continue
+		if b == 0xc2 {
+			if i+1 < n && raw[i+1] <= 0x9f {
+				break
 			}
-			break
-		}
-		if b >= 0xc3 && b <= 0xd7 && i+1 < n && raw[i+1]&0xc0 == 0x80 {
 			i += 2
 			continue
 		}
-		if b == 0xf0 && i+3 < n && raw[i+1] == 0x9f && raw[i+2]&0xc0 == 0x80 && raw[i+3]&0xc0 == 0x80 {
-			i += 4
+		if b == 0xd8 {
+			if i+1 < n && raw[i+1] == 0x9c {
+				break
+			}
+			i += 2
 			continue
 		}
-		r, sz := utf8.DecodeRune(raw[i:])
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			break
+		if b == 0xe2 {
+			if i+2 < n {
+				b1, b2 := raw[i+1], raw[i+2]
+				if (b1 == 0x80 && (b2 == 0x8e || b2 == 0x8f || (b2 >= 0xaa && b2 <= 0xae))) ||
+					(b1 == 0x81 && b2 >= 0xa6 && b2 <= 0xa9) {
+					break
+				}
+			}
+			i += 3
+			continue
 		}
-		i += sz
+		i++
 	}
-	if i == n {
+	if i >= n {
 		raw = append(raw, '\n')
 		_, err = p.out.Write(raw)
 		return err
@@ -114,32 +120,47 @@ func safe(value string) string {
 	i := 0
 	for i < n {
 		b := value[i]
-		if b >= ' ' && b <= '~' {
+		if b < ' ' || b == 0x7f {
+			break
+		}
+		if b == 0xc2 {
+			if i+1 < n {
+				if value[i+1] >= 0x80 && value[i+1] <= 0x9f {
+					break
+				}
+				i += 2
+				continue
+			}
 			i++
 			continue
 		}
-		if b < utf8.RuneSelf {
-			break
-		}
-		if b == 0xc2 && i+1 < n && value[i+1] >= 0xa0 && value[i+1] <= 0xbf {
-			i += 2
+		if b == 0xd8 {
+			if i+1 < n {
+				if value[i+1] == 0x9c {
+					break
+				}
+				i += 2
+				continue
+			}
+			i++
 			continue
 		}
-		if b >= 0xc3 && b <= 0xd7 && i+1 < n && value[i+1]&0xc0 == 0x80 {
-			i += 2
+		if b == 0xe2 {
+			if i+2 < n {
+				b1, b2 := value[i+1], value[i+2]
+				if (b1 == 0x80 && (b2 == 0x8e || b2 == 0x8f || (b2 >= 0xa8 && b2 <= 0xae))) ||
+					(b1 == 0x81 && b2 >= 0xa6 && b2 <= 0xa9) {
+					break
+				}
+				i += 3
+				continue
+			}
+			i++
 			continue
 		}
-		if b == 0xf0 && i+3 < n && value[i+1] == 0x9f && value[i+2]&0xc0 == 0x80 && value[i+3]&0xc0 == 0x80 {
-			i += 4
-			continue
-		}
-		r, sz := utf8.DecodeRuneInString(value[i:])
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029' {
-			break
-		}
-		i += sz
+		i++
 	}
-	if i == n {
+	if i >= n {
 		return value
 	}
 	var b strings.Builder
@@ -156,11 +177,35 @@ func safe(value string) string {
 	}
 	return b.String()
 }
-func date(ts int64) string {
+
+func appendDate(b *strings.Builder, ts int64) {
 	if ts == 0 {
-		return "—"
+		b.WriteString("—")
+		return
 	}
-	return time.Unix(ts, 0).Local().Format("02/01/06 15:04")
+	t := time.Unix(ts, 0).Local()
+	y, m, d := t.Date()
+	h, min, _ := t.Clock()
+	yy := y % 100
+	if yy < 0 {
+		yy += 100
+	}
+	var buf [14]byte
+	buf[0] = byte('0' + d/10)
+	buf[1] = byte('0' + d%10)
+	buf[2] = '/'
+	buf[3] = byte('0' + int(m)/10)
+	buf[4] = byte('0' + int(m)%10)
+	buf[5] = '/'
+	buf[6] = byte('0' + yy/10)
+	buf[7] = byte('0' + yy%10)
+	buf[8] = ' '
+	buf[9] = byte('0' + h/10)
+	buf[10] = byte('0' + h%10)
+	buf[11] = ':'
+	buf[12] = byte('0' + min/10)
+	buf[13] = byte('0' + min%10)
+	b.Write(buf[:])
 }
 
 func (p output) emit(v any) error {
@@ -168,6 +213,16 @@ func (p output) emit(v any) error {
 		return p.writeJSON(envelope{OK: true, Data: v})
 	}
 	var b strings.Builder
+	switch d := v.(type) {
+	case string:
+		b.Grow(len(d) + 64)
+	case model.Chats:
+		b.Grow(len(d.Items)*96 + 96)
+	case model.Messages:
+		b.Grow(len(d.Items)*128 + 96)
+	default:
+		b.Grow(128)
+	}
 	if p.demo {
 		b.WriteString("DEMO · Solo datos ficticios. Sin envíos reales.\n")
 	}
@@ -190,20 +245,34 @@ func (p output) emit(v any) error {
 			b.WriteString("Vinculado · Sin conexión activa\n")
 		}
 		if d.Detail != "" {
-			fmt.Fprintln(&b, safe(d.Detail))
+			b.WriteString(safe(d.Detail))
+			b.WriteByte('\n')
 		}
 	case model.Chats:
 		if len(d.Items) == 0 {
 			b.WriteString("Sin conversaciones. Prueba con whatscli sync.\n")
 		}
+		var num [20]byte
 		for _, c := range d.Items {
-			marker := " "
+			appendDate(&b, c.Timestamp)
+			b.WriteString("  ")
 			if c.Group {
-				marker = "#"
+				b.WriteByte('#')
+			} else {
+				b.WriteByte(' ')
 			}
-			fmt.Fprintf(&b, "%s  %s %-34s  %s", date(c.Timestamp), marker, safe(c.ID), safe(c.Name))
+			b.WriteByte(' ')
+			id := safe(c.ID)
+			b.WriteString(id)
+			for pad := 34 - utf8.RuneCountInString(id); pad > 0; pad-- {
+				b.WriteByte(' ')
+			}
+			b.WriteString("  ")
+			b.WriteString(safe(c.Name))
 			if c.Unread > 0 {
-				fmt.Fprintf(&b, "  (%d)", c.Unread)
+				b.WriteString("  (")
+				b.Write(strconv.AppendInt(num[:0], int64(c.Unread), 10))
+				b.WriteByte(')')
 			}
 			b.WriteByte('\n')
 		}
@@ -223,11 +292,20 @@ func (p output) emit(v any) error {
 			if from == "" {
 				from = m.ChatID
 			}
-			text := m.Text
-			if text == "" {
-				text = "[" + m.Kind + "]"
+			appendDate(&b, m.Timestamp)
+			b.WriteString("  ")
+			b.WriteString(safe(m.ChatID))
+			b.WriteString("  ")
+			b.WriteString(safe(from))
+			b.WriteString(" › ")
+			if m.Text == "" {
+				b.WriteByte('[')
+				b.WriteString(safe(m.Kind))
+				b.WriteByte(']')
+			} else {
+				b.WriteString(safe(m.Text))
 			}
-			fmt.Fprintf(&b, "%s  %s  %s › %s\n", date(m.Timestamp), safe(m.ChatID), safe(from), safe(text))
+			b.WriteByte('\n')
 		}
 		next = d.Next
 	case sendResult:
@@ -240,7 +318,9 @@ func (p output) emit(v any) error {
 		return model.ErrInternal
 	}
 	if next != "" {
-		fmt.Fprintf(&b, "Más resultados con --cursor %s\n", safe(next))
+		b.WriteString("Más resultados con --cursor ")
+		b.WriteString(safe(next))
+		b.WriteByte('\n')
 	}
 	_, err := io.WriteString(p.out, b.String())
 	return err

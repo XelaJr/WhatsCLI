@@ -244,3 +244,43 @@ func BenchmarkHistory1000(b *testing.B) {
 		c.history(history)
 	}
 }
+
+func BenchmarkHistory1000FromMe(b *testing.B) {
+	c, sink := fixture(b)
+	items := historicalItems(1000)
+	for _, it := range items {
+		it.Message.Key.FromMe = new(true)
+		it.Message.Status = waWeb.WebMessageInfo_READ.Enum()
+	}
+	history := &waHistorySync.HistorySync{Conversations: []*waHistorySync.Conversation{
+		{ID: new(peer.String()), Messages: items},
+	}}
+	b.ReportAllocs()
+	for b.Loop() {
+		sink.batches = sink.batches[:0]
+		c.history(history)
+	}
+}
+
+func BenchmarkHistory1000Group(b *testing.B) {
+	c, sink := fixture(b)
+	members := []string{
+		peer.String(),
+		"12025550101@s.whatsapp.net",
+		"12025550102@s.whatsapp.net",
+		"12025550103@s.whatsapp.net",
+	}
+	items := historicalItems(1000)
+	for i, it := range items {
+		p := members[i%len(members)]
+		it.Message.Key.Participant = &p
+	}
+	history := &waHistorySync.HistorySync{Conversations: []*waHistorySync.Conversation{
+		{ID: new(room.String()), Messages: items},
+	}}
+	b.ReportAllocs()
+	for b.Loop() {
+		sink.batches = sink.batches[:0]
+		c.history(history)
+	}
+}

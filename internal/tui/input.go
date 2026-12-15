@@ -20,12 +20,11 @@ type paste struct {
 func (a *app) event(ev tcell.Event) bool {
 	switch ev := ev.(type) {
 	case *tcell.EventResize:
-		// tcell already invalidates text on resize. Sync also erases
-		// Kitty's image IDs, so just replace their placements here.
-		if g := a.p.graphics; g != nil && len(g.last) > 0 {
+		// tcell already invalidates text on resize. Avoid triggering a full
+		// Screen.Sync() clear-screen redraw on resize, and only refresh Kitty
+		// placements / cell metrics.
+		if g := a.p.graphics; g != nil {
 			g.resized = true
-		} else {
-			a.sync = true
 		}
 	case *tcell.EventFocus:
 		wasBlurred := a.blurred
@@ -220,7 +219,8 @@ func (a *app) key(ev *tcell.EventKey) bool {
 			if d.value == "" {
 				a.scroll(-step)
 			} else {
-				d.vertical(step, a.layout.inputWidth)
+				lines, x, y := a.cachedComposerLayout(d, a.layout.inputWidth)
+				d.verticalWith(step, lines, x, y)
 			}
 		}
 	default:

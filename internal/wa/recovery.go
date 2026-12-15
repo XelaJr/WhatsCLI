@@ -75,6 +75,7 @@ func (c *Client) RequestMedia(ctx context.Context, items []model.Message) (map[s
 		return nil, model.ErrInvalid
 	}
 	target := c.mediaAddress(ctx, chat)
+	var senderCache map[types.JID]types.JID
 	expected := make(map[string]model.Message, len(items))
 	var payload *waE2E.Message
 	for _, m := range items {
@@ -91,7 +92,18 @@ func (c *Client) RequestMedia(ctx context.Context, items []model.Message) (map[s
 			if !isChat(sender) || sender.Server == types.GroupServer || (chat.Server != types.GroupServer && sender != chat) {
 				return nil, model.ErrInvalid
 			}
-			sender = c.mediaAddress(ctx, sender)
+			if sender == chat {
+				sender = target
+			} else if resolved, ok := senderCache[sender]; ok {
+				sender = resolved
+			} else {
+				resolved = c.mediaAddress(ctx, sender)
+				if senderCache == nil {
+					senderCache = make(map[types.JID]types.JID, len(items))
+				}
+				senderCache[sender] = resolved
+				sender = resolved
+			}
 		}
 		part := c.wa.BuildUnavailableMessageRequest(target, sender, m.ID)
 		keys := part.ProtocolMessage.PeerDataOperationRequestMessage.PlaceholderMessageResendRequest

@@ -347,3 +347,46 @@ func TestPasswordFilePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOutputFastScanAndDateFormat(t *testing.T) {
+	// Verify appendDate matches time.Format("02/01/06 15:04") exactly.
+	for _, ts := range []int64{0, 1, 1700000000, 1735689599, 1767225600} {
+		var b strings.Builder
+		appendDate(&b, ts)
+		want := "—"
+		if ts != 0 {
+			want = time.Unix(ts, 0).Local().Format("02/01/06 15:04")
+		}
+		if b.String() != want {
+			t.Fatalf("ts=%d: appendDate=%q, want %q", ts, b.String(), want)
+		}
+	}
+	// Verify clean multi-byte UTF-8 (Latin, CJK, Arabic, Emoji, punctuation) passes unchanged.
+	clean := "Hola café ñ ¿¡ — … › 日本語 مرحبا 👩‍💻🎉"
+	if got := safe(clean); got != clean {
+		t.Fatalf("safe altered clean text: %q", got)
+	}
+	// Verify all C1, Arabic bidi, Unicode bidi, and line/para separators are caught.
+	for _, bad := range []string{"\x7f", "\u0080", "\u009b", "\u009f", "\u061c", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069"} {
+		s := "pre" + bad + "post"
+		if got := safe(s); got != "pre post" {
+			t.Fatalf("safe(%q) = %q, want %q", s, got, "pre post")
+		}
+		var buf bytes.Buffer
+		if err := (output{out: &buf, json: true}).emit(s); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(buf.String(), bad) {
+			t.Fatalf("writeJSON left %q unescaped in %s", bad, buf.String())
+		}
+		var e struct{ Data string }
+		if err := json.Unmarshal(buf.Bytes(), &e); err != nil || e.Data != s {
+			t.Fatalf("writeJSON round-trip failed for %q: %v %q", bad, err, e.Data)
+		}
+	}
+	for _, sep := range []string{"\u2028", "\u2029"} {
+		if got := safe("a" + sep + "b"); got != "a b" {
+			t.Fatalf("safe(%q) = %q, want %q", sep, got, "a b")
+		}
+	}
+}
