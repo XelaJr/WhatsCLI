@@ -14,7 +14,8 @@ type preview struct {
 	message       model.Message
 	image         *image.RGBA // text terminals
 	native        *terminalImage
-	file          []byte // attachment already downloaded for a preview, reusable by F4
+	file          []byte      // attachment already downloaded for a preview, reusable by F4
+	limit         image.Point // resolution budget used for this inline decode
 	tile          imageTile
 	err           error
 	visible       bool
@@ -27,12 +28,25 @@ func (p *preview) ready() bool {
 }
 
 func (p *preview) needsUpgrade(cell image.Point) bool {
-	if !p.canUpgrade || p.upgradeFailed || p.native == nil {
+	if p.upgradeFailed || p.native == nil {
 		return false
+	}
+	if !p.canUpgrade {
+		// A terminal may report its Retina scale after the first frame,
+		// or the user may increase the font size. Reuse an existing file
+		// for a larger decode, without downloading it again on resize.
+		limit := thumbnailLimit(p.message.Kind, cell)
+		return len(p.file) > 0 && (limit.X > p.limit.X || limit.Y > p.limit.Y) &&
+			(p.native.size.X < p.tile.cols*cell.X || p.native.size.Y < p.tile.rows*cell.Y)
 	}
 	// Fetch an attachment only if the thumbnail provides less than 75%
 	// of the pixels needed along either axis of the visible tile.
 	return p.native.size.X*4 < p.tile.cols*cell.X*3 || p.native.size.Y*4 < p.tile.rows*cell.Y*3
+}
+
+func thumbnailLimit(kind string, cell image.Point) image.Point {
+	cols, rows := inlineBounds(kind, 48, 12)
+	return image.Pt(min(768, cols*cell.X), min(480, rows*cell.Y))
 }
 
 type previewJob struct {
@@ -217,11 +231,9 @@ func (p *preview) decode(ctx context.Context, data model.ImageData, size model.I
 	} else if cell == (image.Point{}) {
 		p.image = decodePreview(ctx, data.Bytes)
 	} else {
-		// Keep enough pixels for the largest inline placement at this
-		// font size. Retain only the encoded thumbnail, not its raster.
-		cols, rows := inlineBounds(p.message.Kind, 48, 12)
-		limit := image.Pt(min(768, cols*cell.X), min(480, rows*cell.Y))
-		if img := decodeThumbnail(ctx, data.Bytes, limit); img != nil {
+		// Keep enough pixels for the largest inline placement at this font size.
+		p.limit = thumbnailLimit(p.message.Kind, cell)
+		if img := decodeThumbnail(ctx, data.Bytes, p.limit); img != nil {
 			p.native = nativeImage(ctx, img, kitty)
 		}
 		p.canUpgrade = data.Size == model.PreviewSize && data.CanDownload
@@ -283,7 +295,7 @@ func (a *app) previewReady(r previewResult) {
 			return
 		}
 		// Replace only the pixels. Keep the same rows and reading position.
-		entry.native, entry.canUpgrade = r.native, false
+		entry.native, entry.limit, entry.canUpgrade = r.native, r.limit, false
 		h.keepFile(entry, r.file)
 		return
 	}

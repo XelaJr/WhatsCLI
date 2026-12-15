@@ -410,7 +410,8 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 	cell := h.previewCell
 	if p.graphics == nil || previewHeight == 0 {
 		cell = image.Point{}
-	} else if cell == (image.Point{}) || p.graphics.resized {
+	} else if cell == (image.Point{}) || p.graphics.resized ||
+		p.graphics.reported != (image.Point{}) && p.graphics.reported != cell {
 		cell = p.graphics.cellSize()
 		if cell == (image.Point{}) {
 			cell = image.Pt(10, 20)

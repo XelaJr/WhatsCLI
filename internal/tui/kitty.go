@@ -98,7 +98,7 @@ type placement struct {
 type terminalGraphics struct {
 	out        io.Writer
 	protocol   imageProtocol
-	defaultBG  bool
+	eraseBG    string
 	reported   image.Point
 	render     *rasterJob
 	workers    sync.WaitGroup
@@ -120,6 +120,9 @@ func (g *terminalGraphics) cellSize() image.Point {
 				return image.Pt(w, h)
 			}
 		}
+	}
+	if g.protocol == sixelProtocol && os.Getenv("WT_SESSION") != "" {
+		return image.Pt(10, 20)
 	}
 	if g.protocol != kittyProtocol {
 		return image.Pt(8, 16)

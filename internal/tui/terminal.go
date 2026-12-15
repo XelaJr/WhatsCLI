@@ -266,7 +266,7 @@ func (a *app) terminalReport(r terminalReport) {
 			return
 		}
 		a.clearPreviews()
-		p.graphics = &terminalGraphics{out: p.tty, protocol: sixelProtocol, defaultBG: p.monochrome}
+		p.graphics = &terminalGraphics{out: p.tty, protocol: sixelProtocol, eraseBG: p.eraseBackground()}
 	}
 	g := p.graphics
 	cell := r.cell

@@ -205,12 +205,13 @@ def run(directory):
 
 
 def shell_photos():
-    # ConPTY has no Windows Terminal frontend in CI. Exercise its native
-    # console code through both shells, forcing Sixel for this transport.
+    # ConPTY has no Windows Terminal frontend in CI. Answer the app's
+    # queries with its virtual cell dimensions and primary device attributes.
     # Disable the separate local window, tested by smoke_window.py.
-    os.environ.update(WHATSCLI_GRAPHICS="sixel", WHATSCLI_TEST_EXE=str(BINARY),
-                      SSH_TTY="conpty-smoke")
-    os.environ.pop("NO_COLOR", None)
+    os.environ.update(WHATSCLI_GRAPHICS="auto", WHATSCLI_TEST_EXE=str(BINARY),
+                      SSH_TTY="conpty-smoke", WT_SESSION="test")
+    for key in ("NO_COLOR", "TERM", "TERM_PROGRAM", "TMUX", "STY"):
+        os.environ.pop(key, None)
     system = Path(os.environ["SystemRoot"]) / "System32"
     shells = [
         [system / "cmd.exe", "/d", "/s", "/c", '"%WHATSCLI_TEST_EXE%" --demo --data-dir "%WHATSCLI_HOME%"'],
@@ -224,6 +225,8 @@ def shell_photos():
             term.send("\r")
             term.expect("Enviar")
             term.send("\x1bOQ")
+            term.expect("visibles")
+            term.send("\x1b[6;20;10t\x1b[4;720;1100t\x1b[?61;4;6;7;14;21;22;23;24;28;32;42c")
             term.expect("Ampliar")
             term.send("\x1bOS")
             term.expect("Ajustada")

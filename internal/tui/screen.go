@@ -180,7 +180,7 @@ func newPainter(s tcell.Screen) *painter {
 				p.reports = p.tty.report
 			}
 			if p.protocol != autoProtocol {
-				p.graphics = &terminalGraphics{out: tty, protocol: p.protocol, defaultBG: p.monochrome}
+				p.graphics = &terminalGraphics{out: tty, protocol: p.protocol, eraseBG: p.eraseBackground()}
 			}
 		}
 	}

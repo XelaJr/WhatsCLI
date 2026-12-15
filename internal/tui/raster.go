@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"io"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/mattn/go-sixel"
 	"golang.org/x/image/draw"
 )
@@ -26,6 +27,23 @@ type rasterJob struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	strips chan []byte
+}
+
+// ECH uses the current background. Match tcell's actual indexed color
+// so hiding an image does not leave a silhouette of its dimensions.
+func (p *palette) eraseBackground() string {
+	if p.monochrome || p.colorCount == 0 {
+		return "\x1b[49m"
+	}
+	if p.colorCount >= 1<<24 {
+		return fmt.Sprintf("\x1b[48;2;%d;%d;%dm", backgroundRGB>>16, backgroundRGB>>8&255, backgroundRGB&255)
+	}
+	colors := make([]tcell.Color, min(p.colorCount, 256))
+	for i := range colors {
+		colors[i] = tcell.PaletteColor(i)
+	}
+	idx := tcell.FindColor(tcell.NewHexColor(backgroundRGB), colors)
+	return fmt.Sprintf("\x1b[48;5;%dm", idx&255)
 }
 
 func (p placement) cells() image.Rectangle {
@@ -68,11 +86,8 @@ func (g *terminalGraphics) removeRaster(reset bool) {
 		// A blank frame cell in tcell can still carry physical pixels.
 		// Erase them before repainting text or showing a privacy curtain.
 		if len(erase) == 0 {
-			if g.defaultBG {
-				erase = append(erase, "\x1b7\x1b[49m"...)
-			} else {
-				erase = append(erase, "\x1b7\x1b[48;2;18;23;30m"...)
-			}
+			erase = append(erase, "\x1b7"...)
+			erase = append(erase, g.eraseBG...)
 		}
 		r := old.cells()
 		for y := r.Min.Y; y < r.Max.Y; y++ {
