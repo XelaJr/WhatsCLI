@@ -62,9 +62,8 @@ type terminalReport struct {
 	physical image.Point // iTerm2 reports logical points and the Retina scale
 }
 
-// Observe the same bytes tcell already reads. Its CSI parser ignores DA1
-// and window reports. Never open a second reader, steal a key, delay Escape
-// or put any of the user's text into the response stream.
+// Observe the same bytes tcell already reads. Never open a second reader,
+// steal a key, delay Escape or echo any of the user's text.
 type imageTTY struct {
 	tcell.Tty
 	output  sync.Mutex
@@ -72,6 +71,7 @@ type imageTTY struct {
 	report  chan terminalReport
 	parser  reportParser // used only on the tcell input goroutine
 	probeID int64
+	askedDA bool // owned by the UI goroutine
 }
 
 func newTerminalScreen() (tcell.Screen, error) {
@@ -123,7 +123,12 @@ func (t *imageTTY) probe(protocol imageProtocol) {
 	}
 	// CSI 16 t returns the height and width of a cell. Some emulators only
 	// support the overall pixel size (CSI 14 t). Neither is a keyboard query.
-	_, _ = t.Write([]byte("\x1b[16t\x1b[14t\x1b[c"))
+	query := "\x1b[16t\x1b[14t"
+	if protocol == autoProtocol && !t.askedDA {
+		t.askedDA = true
+		query += "\x1b[c"
+	}
+	_, _ = t.Write([]byte(query))
 }
 
 func (t *imageTTY) Read(p []byte) (int, error) {
@@ -137,7 +142,7 @@ func (t *imageTTY) Read(p []byte) (int, error) {
 		t.parser = reportParser{paste: t.parser.paste}
 	}
 	enabled := time.Now().UnixNano() <= until
-	if (enabled || t.parser.paste) && t.parser.feed(p[:n]) && enabled {
+	if (enabled || t.parser.paste || t.parser.n != 0) && t.parser.feed(p[:n]) && enabled {
 		select {
 		case <-t.report:
 		default:
@@ -158,7 +163,7 @@ type reportParser struct {
 func (r *reportParser) feed(in []byte) bool {
 	const prefix = "1337;ReportCellSize="
 	before := r.report
-	for _, c := range in {
+	for i, c := range in {
 		switch {
 		case r.osc:
 			// Accept only a bounded cell-size report. Never collect any
@@ -187,6 +192,12 @@ func (r *reportParser) feed(in []byte) bool {
 		default:
 			if r.n > 2 && (c == 'c' || c == 't' || c == '~') {
 				r.parse(string(r.buf[2:r.n]), c)
+				if c == 'c' && r.buf[2] == '?' && !r.paste {
+					// tcell treats even a private DA1 reply as Shift+Right.
+					// Finish it as an ignored report instead. Only changing
+					// the final byte works across reads without buffering Esc.
+					in[i] = 't'
+				}
 			}
 			r.n = 0
 		}

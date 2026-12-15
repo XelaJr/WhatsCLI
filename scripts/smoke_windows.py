@@ -87,7 +87,9 @@ class Terminal:
             try:
                 data = self.chunks.get(timeout=max(0, until - time.monotonic()))
             except queue.Empty:
-                raise TimeoutError(f"ConPTY did not display {marker!r}") from None
+                states = [s for s in ("Texto", "Detalle", "Ajustada", "Ampliar", "Volver", "Cargando")
+                          if s.encode() in text]
+                raise TimeoutError(f"ConPTY did not display {marker!r}, saw {states}") from None
             if data is None:
                 raise RuntimeError(f"Process exited before displaying {marker!r}")
             self.pending = self.pending[-65536:] + data
@@ -148,8 +150,15 @@ def console(args):
             yield terminal
         finally:
             if kernel.WaitForSingleObject(proc.process, 0) != 0:
-                kernel.TerminateProcess(proc.process, 1)
-                kernel.WaitForSingleObject(proc.process, 5000)
+                # The child may be running under a shell. Let it release
+                # its demo lock before terminating an unresponsive shell.
+                try:
+                    terminal.send("\x03")
+                except OSError:
+                    pass
+                if kernel.WaitForSingleObject(proc.process, 3000) != 0:
+                    kernel.TerminateProcess(proc.process, 1)
+                    kernel.WaitForSingleObject(proc.process, 5000)
     terminal.thread.join(timeout=5)
 
 
@@ -225,8 +234,13 @@ def shell_photos():
             term.send("\r")
             term.expect("Enviar")
             term.send("\x1bOQ")
-            term.expect("visibles")
+            term.expect("Ampliar")
             term.send("\x1b[6;20;10t\x1b[4;720;1100t\x1b[?61;4;6;7;14;21;22;23;24;28;32;42c")
+            # Wait for a new frame after negotiation. The first F2 notice
+            # and the Ampliar hint can arrive in the same ConPTY update.
+            term.send("\x10")
+            term.expect("volver")
+            term.send("\x10")
             term.expect("Ampliar")
             term.send("\x1bOS")
             term.expect("Ajustada")

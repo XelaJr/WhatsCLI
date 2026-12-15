@@ -110,7 +110,11 @@ func TestProbePassesThroughKeysAndStopsListening(t *testing.T) {
 	}
 	tap.probe(autoProtocol)
 	read("hola\x1b[6;20")
-	read(";10t\x1b[?61;4c!")
+	read(";10t\x1b[?61;4")
+	ioTTY.input.WriteString("c!")
+	if tail, err := io.ReadAll(tap); err != nil || string(tail) != "t!" {
+		t.Fatal("terminal attribute reply was not neutralized")
+	}
 	if r := take(t, tap.report); !r.sixel || r.cell != image.Pt(10, 20) {
 		t.Fatal("lost part of the terminal reply")
 	}
@@ -123,5 +127,22 @@ func TestProbePassesThroughKeysAndStopsListening(t *testing.T) {
 	long := []byte(strings.Repeat("í▄", 15000))
 	if n, err := tap.Write(long); err != nil || n != len(long) || !bytes.Equal(ioTTY.output.Bytes(), long) {
 		t.Fatal("split UTF-8 characters on a Windows console write")
+	}
+}
+
+func TestDeviceAttributesNeverMoveTheCursor(t *testing.T) {
+	events := make(chan tcell.Event, 8)
+	input := tcell.NewInputProcessor(events)
+	var parser reportParser
+	for _, s := range []string{"x\x1b[?61;4;6;", "7;22c\x1b[?1;2c\x1b[6;20;10t", "\x1b[c!"} {
+		chunk := []byte(s)
+		parser.feed(chunk)
+		input.ScanUTF8(chunk)
+	}
+	// Both DA1 reports must be inert. The real Shift+Right after them
+	// must still reach the editor exactly once.
+	if len(events) != 3 || (<-events).(*tcell.EventKey).Rune() != 'x' ||
+		(<-events).(*tcell.EventKey).Key() != tcell.KeyRight || (<-events).(*tcell.EventKey).Rune() != '!' {
+		t.Fatal("terminal replies generated spurious key presses")
 	}
 }
