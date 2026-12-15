@@ -270,7 +270,19 @@ jobs:
           python.exe -B scripts/smoke.py bin\whatscli.exe
           if ($LASTEXITCODE -ne 0) { throw "smoke.py failed with code $LASTEXITCODE" }
 
-          python.exe -B scripts/smoke_windows.py bin\whatscli.exe
+          # The runner's inbox ConPTY predates Sixel. Also exercise the
+          # current Microsoft host, isolated from the build and package.
+          $conpty = Join-Path $env:RUNNER_TEMP 'whatscli-conpty'
+          $version = '1.25.261109001'
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$version/microsoft.windows.console.conpty.$version.nupkg"
+          Invoke-WebRequest -Uri $url -OutFile "$conpty.zip" -MaximumRetryCount 3
+          if ((Get-FileHash "$conpty.zip" -Algorithm SHA256).Hash -ne '3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09') {
+            throw 'Unexpected Microsoft.Windows.Console.ConPTY package digest'
+          }
+          Expand-Archive "$conpty.zip" -DestinationPath $conpty
+          $native = Join-Path $conpty 'runtimes\win-x64\native'
+          Copy-Item "$conpty\build\native\runtimes\x64\OpenConsole.exe" $native
+          python.exe -B scripts/smoke_windows.py bin\whatscli.exe "$native\conpty.dll"
           if ($LASTEXITCODE -ne 0) { throw "smoke_windows.py failed with code $LASTEXITCODE" }
           python.exe -B scripts/smoke_window.py bin\whatscli.exe
           if ($LASTEXITCODE -ne 0) { throw "smoke_window.py failed with code $LASTEXITCODE" }

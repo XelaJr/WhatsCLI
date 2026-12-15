@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -53,15 +54,30 @@ def checked(result):
 
 
 class Terminal:
-    def __init__(self, process, writer, reader):
+    def __init__(self, process, writer, reader, graphics):
         self.process, self.writer = process, writer
         self.chunks = queue.Queue()
         self.pending = b""
+        self.sixel = threading.Event()
 
         # ConPTY can write a final frame during close. Always drain concurrently.
         def drain():
+            tail = b""
             try:
                 while data := os.read(reader, 65536):
+                    if graphics:
+                        # Modern ConPTY negotiates DA1 with the frontend as
+                        # soon as it starts, before the shell or app is ready.
+                        buf = tail + data
+                        for query in re.finditer(rb"\x1b\[(0?c|16t|14t)", buf):
+                            if query.end() > len(tail):
+                                self.send({
+                                    b"16t": "\x1b[6;20;10t",
+                                    b"14t": "\x1b[4;720;1100t",
+                                }.get(query[1], "\x1b[?61;4;6;7;14;21;22;23;24;28;32;42c"))
+                        if re.search(rb"\x1bP[0-9;]*q", buf):
+                            self.sixel.set()
+                        tail = buf[-32:]
                     self.chunks.put(data)
             except OSError:
                 pass
@@ -103,7 +119,7 @@ class Terminal:
 
 
 @contextmanager
-def console(args):
+def console(args, modern=None):
     import msvcrt
 
     with ExitStack() as cleanup:
@@ -115,12 +131,17 @@ def console(args):
         proc = ProcessInfo()
         try:
             # COORD is two packed int16 fields. ConPTY requires synchronous handles.
-            result = kernel.CreatePseudoConsole(
+            create, close = kernel.CreatePseudoConsole, kernel.ClosePseudoConsole
+            if modern:
+                create, close = modern.ConptyCreatePseudoConsole, modern.ConptyClosePseudoConsole
+                create.argtypes, close.argtypes = kernel.CreatePseudoConsole.argtypes, kernel.ClosePseudoConsole.argtypes
+                close.restype = None
+            result = create(
                 110 | (36 << 16), msvcrt.get_osfhandle(source), msvcrt.get_osfhandle(sink), 0, c.byref(pty),
             )
             if result:
                 raise OSError(f"CreatePseudoConsole failed: {result:#x}")
-            cleanup.callback(kernel.ClosePseudoConsole, pty)
+            cleanup.callback(close, pty)
             size = c.c_size_t()
             kernel.InitializeProcThreadAttributeList(None, 1, 0, c.byref(size))
             attributes = c.create_string_buffer(size.value)
@@ -145,7 +166,7 @@ def console(args):
         finally:
             os.close(source)
             os.close(sink)
-        terminal = Terminal(proc.process, writer, reader)
+        terminal = Terminal(proc.process, writer, reader, modern is not None)
         try:
             yield terminal
         finally:
@@ -213,11 +234,12 @@ def run(directory):
     assert not list(profile.iterdir())
 
 
-def shell_photos():
-    # ConPTY has no Windows Terminal frontend in CI. Answer the app's
-    # queries with its virtual cell dimensions and primary device attributes.
+def shell_photos(modern=None):
+    # The inbox console on older Windows versions filters Sixel. Exercise
+    # text there and verify real graphics output with Microsoft's new host.
     # Disable the separate local window, tested by smoke_window.py.
-    os.environ.update(WHATSCLI_GRAPHICS="auto", WHATSCLI_TEST_EXE=str(BINARY),
+    mode = "auto" if modern else "text"
+    os.environ.update(WHATSCLI_GRAPHICS=mode, WHATSCLI_TEST_EXE=str(BINARY),
                       SSH_TTY="conpty-smoke", WT_SESSION="test")
     for key in ("NO_COLOR", "TERM", "TERM_PROGRAM", "TMUX", "STY"):
         os.environ.pop(key, None)
@@ -228,22 +250,17 @@ def shell_photos():
          "-Command", "& $env:WHATSCLI_TEST_EXE --demo --data-dir $env:WHATSCLI_HOME"],
     ]
     for args in shells:
-        print(f"Testing photos with {args[0].name}", flush=True)
-        with console(args) as term:
+        print(f"Testing photos with {args[0].name} ({mode})", flush=True)
+        with console(args, modern) as term:
             term.expect("Clara")
             term.send("\r")
             term.expect("Enviar")
             term.send("\x1bOQ")
             term.expect("Ampliar")
-            term.send("\x1b[6;20;10t\x1b[4;720;1100t\x1b[?61;4;6;7;14;21;22;23;24;28;32;42c")
-            # Wait for a new frame after negotiation. The first F2 notice
-            # and the Ampliar hint can arrive in the same ConPTY update.
-            term.send("\x10")
-            term.expect("volver")
-            term.send("\x10")
-            term.expect("Ampliar")
+            if modern and not term.sixel.wait(10):
+                raise TimeoutError("No inline Sixel image reached the frontend")
             term.send("\x1bOS")
-            term.expect("Ajustada")
+            term.expect("Ajustada" if modern else "1263")
             term.send("1")
             term.expect("Mover")
             term.send("\x10")
@@ -257,4 +274,6 @@ if __name__ == "__main__":
         os.environ["WHATSCLI_HOME"] = os.environ["TMP"] = os.environ["TEMP"] = directory
         run(directory)
         shell_photos()
+        if len(sys.argv) > 2:
+            shell_photos(c.WinDLL(str(Path(sys.argv[2]).resolve()), use_last_error=True))
     print("OK - CMD, PowerShell, ConPTY, paste, full photos, zoom, privacy, send, hidden input and Ctrl+C")
