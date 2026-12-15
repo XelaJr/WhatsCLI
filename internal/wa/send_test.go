@@ -17,10 +17,15 @@ import (
 
 type syntheticAPI struct {
 	historyAPI
-	offline bool
-	send    func(context.Context, types.JID, *waE2E.Message, whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
-	logout  error
-	groups  []*types.GroupInfo
+	offline  bool
+	send     func(context.Context, types.JID, *waE2E.Message, whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+	download func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
+	logout   error
+	groups   []*types.GroupInfo
+}
+
+func (a *syntheticAPI) Download(ctx context.Context, m whatsmeow.DownloadableMessage) ([]byte, error) {
+	return a.download(ctx, m)
 }
 
 func (a *syntheticAPI) IsConnected() bool            { return !a.offline }

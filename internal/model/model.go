@@ -59,6 +59,38 @@ type Message struct {
 	ExpiresAt int64  `json:"expires_at,omitempty"`
 	FromMe    bool   `json:"from_me"`
 	Edited    bool   `json:"edited,omitempty"`
+	// Input only. Regular reads, including search and replies, never fetch
+	// preview bytes or download credentials from the encrypted store.
+	Media *Media `json:"-"`
+}
+
+type Media struct {
+	Thumbnail []byte `json:"-"`
+	Download  []byte `json:"-"`
+}
+
+const (
+	MaxThumbnailBytes = 64 << 10
+	MaxImageBytes     = 8 << 20
+)
+
+// Display's zero value preserves the original, private terminal defaults.
+type Display struct {
+	ShowMedia   bool
+	KeepVisible bool
+}
+
+// DisplayStore is local to the profile owner. Display preferences do not
+// travel over the shared socket or change a different terminal's settings.
+type DisplayStore interface {
+	Display(context.Context) (Display, error)
+	SaveDisplay(context.Context, Display) error
+}
+
+// Previewer is intentionally separate from API and Access. Only the local
+// terminal can request image bytes, not shared clients or agents.
+type Previewer interface {
+	Preview(context.Context, Message) ([]byte, error)
 }
 
 type Receipt struct {

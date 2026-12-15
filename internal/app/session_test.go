@@ -41,6 +41,9 @@ func TestDemoCommands(t *testing.T) {
 	if !client.Remote || client.ReadOnly {
 		t.Fatal("did not join demo")
 	}
+	if _, ok := client.API.(model.Previewer); ok || client.Display != nil || host.Display != nil {
+		t.Fatal("shared client gained access to media or a demo retained display preferences")
+	}
 	page, err := client.API.Chats(ctx, model.ChatQuery{Limit: 2})
 	if err != nil || len(page.Items) != 2 || page.Next == "" || page.Items[0].ID != demo.PrimaryChat {
 		t.Fatal(page, err)
@@ -125,6 +128,10 @@ func TestLinkedProfileSurvivesRestartAndRevocationErasesIt(t *testing.T) {
 	if err = demo.Seed(ctx, core, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	display := model.Display{ShowMedia: true, KeepVisible: true}
+	if first.Display == nil || first.Display.SaveDisplay(ctx, display) != nil {
+		t.Fatal("could not save display settings to the linked profile")
+	}
 	r := model.SendRequest{ChatID: demo.PrimaryChat, Text: "Mensaje persistente", Key: "restart-1"}
 	original, err := core.Send(ctx, r)
 	if err != nil || original.Status != "sent" {
@@ -151,6 +158,34 @@ func TestLinkedProfileSurvivesRestartAndRevocationErasesIt(t *testing.T) {
 	if err != nil || len(page.Items) != 1 || page.Items[0].ID != original.ID {
 		t.Fatal("offline history was not restored", err)
 	}
+	if got, err := second.Display.Display(ctx); err != nil || got != display {
+		t.Fatal("reopening the profile lost the display settings", err)
+	}
+	viewer, ok := second.API.(model.Previewer)
+	if !ok {
+		t.Fatal("offline terminal cannot request embedded previews")
+	}
+	recent, err := second.API.Messages(ctx, model.MessageQuery{ChatID: r.ChatID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var photo, sticker model.Message
+	for _, m := range recent.Items {
+		if m.Media != nil {
+			t.Fatal("regular reads should not include private media data")
+		}
+		switch m.Kind {
+		case "image":
+			photo = m
+		case "sticker":
+			sticker = m
+		}
+	}
+	for _, m := range []model.Message{photo, sticker} {
+		if data, err := viewer.Preview(ctx, m); err != nil || len(data) == 0 {
+			t.Fatal("missing encrypted preview after offline restart", err)
+		}
+	}
 	core = second.API.(*service.Service)
 	core.Attach(demo.Transport{}, online)
 	retry, err := core.Send(ctx, r)
@@ -162,6 +197,9 @@ func TestLinkedProfileSurvivesRestartAndRevocationErasesIt(t *testing.T) {
 	core.SetStatus(online) // a delayed callback may arrive while closing
 	if _, err = second.API.Messages(ctx, q); !errors.Is(err, model.ErrUnlinked) {
 		t.Fatal("revocation must immediately prevent reads", err)
+	}
+	if data, err := viewer.Preview(ctx, photo); data != nil || !errors.Is(err, model.ErrUnlinked) {
+		t.Fatal("revocation must immediately prevent image reads", err)
 	}
 	if err = second.Close(); err != nil {
 		t.Fatal(err)

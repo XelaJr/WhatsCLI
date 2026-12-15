@@ -45,8 +45,35 @@ Para ampliar la comprobación, ejecuta las pruebas con datos generados y repite 
 ```sh
 go test ./internal/store -run '^$' -fuzz '^FuzzSearch$' -fuzztime=30s
 go test ./internal/tui -run '^$' -fuzz '^FuzzEditor$' -fuzztime=30s
+go test ./internal/tui -run '^$' -fuzz '^FuzzDecodePreview$' -fuzztime=30s
 go test -race -shuffle=on -count=3 ./...
 ```
+
+### Fotos, stickers y foco
+
+1. Ejecuta `whatscli --demo`, abre el chat de Clara y escribe un borrador. Al empezar se ven las etiquetas de foto y sticker.
+2. Pulsa **F2**. Comprueba que aparecen el faro y el corazón. Abre la foto con **F4**, pasa al sticker con **→** y vuelve al borrador con **Esc**. También puedes pulsar directamente sobre el sticker.
+3. En una terminal que notifique el foco, cambia de ventana. Comprueba que se vacía la pantalla y que el chat reaparece al volver. Pulsa **F3** y repite la prueba. Ahora el chat debe quedar visible. **Ctrl+P** debe seguir ocultándolo hasta que vuelvas a pulsarlo.
+4. Abre **F1** y cambia ambos ajustes sin cerrar la ayuda. Al volver al chat con las imágenes ocultas, verifica que se mantienen el texto y el borrador. Cierra la demo y comprueba que al volver a abrirla se restauran los valores iniciales.
+
+Las pruebas con la base cifrada comprueban la migración de perfiles anteriores, la persistencia de los dos ajustes y la eliminación de las vistas previas al retirar un mensaje o bloquear el chat. Las pruebas de la interfaz simulan descargas tardías, cambios de chat, redimensionado, modo monocromo y retirada de los gráficos de Kitty.
+
+Para medir la escritura con las vistas previas ya cargadas se comparan las mismas pulsaciones en una pantalla simulada de 120 × 40. Esta prueba excluye el tiempo de descarga y decodificación.
+
+```sh
+go test ./internal/tui -run '^$' -bench '^BenchmarkTyping' -benchmem -count=5
+```
+
+<details>
+<summary>Origen de las imágenes de prueba</summary>
+
+La [foto](../internal/demo/media/faro.jpg) y el [sticker](../internal/demo/media/corazon.webp) se generaron con la herramienta integrada de generación de imágenes y se guardaron como miniaturas JPEG y WebP. Se usaron estas instrucciones.
+
+> Foto horizontal 3:2 para la demo de un chat. Faro blanco de bandas rojas, grande y nítido en un acantilado verde sobre el mar azul turquesa, sol bajo en un cielo dorado. Fotografía natural de una excursión, composición sencilla que se reconozca en miniatura. Sin personas, texto ni marcas.
+
+> Sticker cuadrado de chat. Un único corazón rojo vivo, redondeado y ligeramente inclinado con un pequeño brillo blanco a la izquierda y un borde blanco grueso. Forma simple, expresiva y legible a 16 píxeles. Sin texto ni sombra. Fondo realmente transparente.
+
+</details>
 
 ## Medición local
 
@@ -86,7 +113,7 @@ La lectura independiente incluye crear, poblar y cerrar una base de demostració
 - El almacén rechaza una clave incorrecta y conserva el historial, el índice de búsqueda y el estado de los envíos al reabrirse. Se comprueban los permisos, bloqueos y archivos auxiliares de la base. El ejecutable abre un perfil temporal con una frase sintética recibida por una tubería heredada, rechaza otra frase, vuelve a abrir la base con la original y elimina solo los datos de esa prueba.
 - Con dispositivos y eventos simulados se comprueban la reapertura del dispositivo, la reanudación del historial interrumpido, las desconexiones, las restricciones de chats, las citas, la caducidad y la reutilización de claves de envío.
 - La prueba de integración inicia el binario, consulta JSON y verifica la lectura y el envío simulado por MCP y por el canal local del sistema. También comprueba el rechazo de operaciones sin permiso.
-- En una pseudoterminal se comprueba que al pegar varias líneas solo se envía un mensaje tras pulsar Intro y que el teclado no modifica el borrador mientras está oculta la pantalla.
+- En una pseudoterminal se comprueban el pegado de varias líneas, el envío explícito, las vistas previas, el cambio de foco y la ocultación manual. Se verifica que las teclas recibidas sin foco no envíen mensajes.
 - En Linux se comprueba que la espera de un llavero sin respuesta respeta el tiempo límite del comando. En una sesión de escritorio aislada también se verificaron la recuperación de una clave desde el llavero y la cancelación de la frase de paso.
 - Para comprobar el acceso a la red se generó un QR real en una terminal de prueba y se verificó su legibilidad en memoria. Se canceló el proceso sin vincular un teléfono. Esta comprobación queda fuera de las pruebas automáticas.
 

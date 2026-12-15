@@ -16,6 +16,7 @@ type Options struct {
 	LoginOnly bool
 	ReadOnly  bool
 	Version   string
+	Display   model.DisplayStore
 }
 
 // Run uses the terminal's alternate screen. The QR, drafts and chat contents
@@ -92,6 +93,10 @@ type chatView struct {
 
 type app struct {
 	chatView
+	display                     model.Display
+	saveDisplay                 chan model.Display
+	saveFailed                  chan model.Display
+	previews                    previewLoader
 	opts                        Options
 	p                           *painter
 	api                         model.API
@@ -105,6 +110,7 @@ type app struct {
 	composerLines               []line
 	paste                       *paste
 	notice                      string
+	noticeStyle                 styleID
 
 	noticeUntil, refreshAt, searchAt, expiryAt <-chan time.Time
 	loginDone, loginTimeout                    <-chan time.Time
@@ -121,10 +127,12 @@ type app struct {
 }
 
 func newApp(screen tcell.Screen, api model.API, opts Options) *app {
+	source, _ := api.(model.Previewer)
 	return &app{
 		p: newPainter(screen), api: api, opts: opts,
-		status: model.Status{State: "loading"},
-		reads:  make(chan snapshot, 1), sends: make(chan sendResult, 1),
+		previews: previewLoader{source: source},
+		status:   model.Status{State: "loading"},
+		reads:    make(chan snapshot, 1), sends: make(chan sendResult, 1),
 		marks: make(chan markResult, 1), want: all,
 	}
 }
@@ -133,9 +141,16 @@ func (a *app) interactive() bool {
 	return !a.opts.LoginOnly && (a.status.Linked || a.status.Demo) && a.status.State != "logged_out"
 }
 
-func (a *app) obscured() bool { return a.hidden || a.blurred || a.help }
+// Pairing codes are always masked on blur, even if the linked user's
+// preference allows leaving conversations visible.
+func (a *app) maskOnBlur() bool { return !a.display.KeepVisible || !a.interactive() }
 
-func (a *app) visible() bool { return !a.obscured() && !a.revalidating }
+func (a *app) obscured() bool { return a.hidden || (a.blurred && a.maskOnBlur()) || a.help }
+
+// An inactive, visible pane can refresh, but never consumes input or marks
+// messages as read. The image viewer also leaves drafts and counters alone.
+func (a *app) active() bool     { return !a.blurred && !a.obscured() && !a.revalidating }
+func (a *app) chatActive() bool { return a.active() && a.history.zoom == "" }
 
 // A chat could be locked or deleted while the terminal was hidden. Keep a
 // privacy curtain until a fresh snapshot is available, even if a previous
@@ -149,7 +164,7 @@ func (a *app) reveal() {
 }
 
 func (a *app) notify(text string) {
-	a.notice = text
+	a.notice, a.noticeStyle = text, a.p.warning
 	a.noticeUntil = time.After(5 * time.Second)
 }
 
@@ -166,12 +181,16 @@ func (a *app) onExit() error {
 func (a *app) run(parent context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	a.ctx = ctx
+	a.initDisplay()
 	defer func() {
 		cancel()
 		// A send may take an instant to settle. Blank the alternate screen
 		// immediately, before waiting for the worker goroutines to stop.
 		a.p.begin()
 		a.p.show(false)
+		if a.saveDisplay != nil {
+			close(a.saveDisplay)
+		}
 		a.wg.Wait()
 	}()
 
@@ -206,7 +225,7 @@ func (a *app) run(parent context.Context) error {
 				}
 				ev = <-events
 			}
-			draw = a.paste == nil || !a.visible()
+			draw = a.paste == nil || !a.chatActive()
 		case _, ok := <-changes:
 			if !ok {
 				if ctx.Err() != nil {
@@ -236,6 +255,14 @@ func (a *app) run(parent context.Context) error {
 		case result := <-a.marks:
 			a.marked(result)
 			draw = true
+		case result := <-a.previews.done:
+			a.previewReady(result)
+			draw = true
+		case failed := <-a.saveFailed:
+			if failed == a.display {
+				a.notify("No se pudo guardar el ajuste. Solo se aplica a esta ventana.")
+				draw = true
+			}
 		case <-a.noticeUntil:
 			a.notice, a.noticeUntil = "", nil
 			draw = true

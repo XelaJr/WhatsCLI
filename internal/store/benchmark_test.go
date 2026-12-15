@@ -36,6 +36,24 @@ func BenchmarkHistory(b *testing.B) {
 	b.ReportMetric(float64(inserted)/b.Elapsed().Seconds(), "messages/s")
 }
 
+func BenchmarkHistoryWithMedia(b *testing.B) {
+	s := testStore(b)
+	b.ReportAllocs()
+	const size = 500
+	thumbnail := &model.Media{Thumbnail: make([]byte, 2048)}
+	inserted := 0
+	for b.Loop() {
+		batch := fixture(inserted, size)
+		for i := 0; i < size; i += 5 {
+			m := &batch.Messages[i]
+			m.Kind, m.Media = "image", thumbnail
+		}
+		apply(b, s, batch)
+		inserted += size
+	}
+	b.ReportMetric(float64(inserted)/b.Elapsed().Seconds(), "messages/s")
+}
+
 func BenchmarkInbox(b *testing.B) {
 	s := testStore(b)
 	ctx := b.Context()

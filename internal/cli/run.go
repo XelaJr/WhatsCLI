@@ -126,7 +126,9 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 				return nil, model.ErrUnlinked
 			}
 		}
-		err = tui.Run(ctx, api, tui.Options{Version: version, LoginOnly: o.cmd == "login", ReadOnly: o.offline || s.ReadOnly})
+		err = tui.Run(ctx, api, tui.Options{
+			Version: version, LoginOnly: o.cmd == "login", ReadOnly: o.offline || s.ReadOnly, Display: s.Display,
+		})
 		if err != nil && model.Code(err) == "internal" {
 			return nil, errTUI
 		}

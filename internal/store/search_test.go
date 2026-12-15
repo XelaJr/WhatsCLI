@@ -90,6 +90,9 @@ func TestSchemaV1MigrationPreservesDataAndPreviews(t *testing.T) {
 	})
 	// Downgrade the schema to v1 to verify automatic migration on reopen.
 	if _, err := s.db.ExecContext(ctx, `
+		DROP TRIGGER wc_media_remove;
+		DROP TABLE wc_media;
+		DROP TABLE wc_display;
 		DROP TRIGGER wc_preview_delete;
 		DROP TRIGGER wc_preview_update;
 		ALTER TABLE wc_chats DROP COLUMN preview;

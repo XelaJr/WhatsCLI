@@ -51,6 +51,7 @@ def run(base):
         try:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 110, 0, 0))
             os.environ.update(TERM="xterm-256color", COLORTERM="truecolor", LC_ALL="C.UTF-8")
+            os.environ.pop("NO_COLOR", None)
             os.execv(BINARY, [*base, "--share-send"])
         finally:
             os._exit(127)
@@ -80,6 +81,24 @@ def run(base):
                 raise TimeoutError("Demo send was not recorded")
         assert len(hits) == 1 and hits[0]["chat_id"] == ID
         assert hits[0]["text"] == "TerminalAncla\nPegadoLinea"
+
+        # Exercise the actual terminal key sequences and the encrypted
+        # demo's media path, including a focus change and the manual mask.
+        os.write(fd, b"\x1bOQ")  # F2
+        expect(fd, "▀".encode())
+        os.write(fd, b"\x1bOS")  # F4
+        expect(fd, b"Volver")
+        os.write(fd, b"\x1bOS")
+        expect(fd, b"Clara")
+        os.write(fd, b"\x1bOR")  # F3
+        expect(fd, b"Visible sin foco")
+        os.write(fd, b"\x1b[OBlurIgnored\r\x1b[I\x10")
+        expect(fd, b"Ctrl+P para volver")
+        os.write(fd, b"\x10")
+        expect(fd, "▀".encode())
+        assert not cli(base, "search", "BlurIgnored")["items"]
+        os.write(fd, b"\x1bOQ")
+        expect(fd, b"ocultos")
         status = finish(pid, fd)
         pid = None
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
@@ -96,4 +115,4 @@ if __name__ == "__main__":
         run([BINARY, "--demo", "--data-dir", directory])
         assert not (Path(directory) / "demo" / "local.sock").exists()
         assert not (Path(directory) / "session.db").exists()
-    print("OK · PTY, multiline paste, screen privacy, explicit send and clean exit")
+    print("OK · PTY, multiline paste, photos, stickers, focus, screen privacy, explicit send and clean exit")

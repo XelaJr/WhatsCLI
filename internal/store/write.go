@@ -219,6 +219,10 @@ func (s *Store) Apply(ctx context.Context, batch model.Batch) error {
 				if err := w.mutate(m); err != nil {
 					return err
 				}
+			} else if m.Media != nil {
+				if err := w.attachMedia(m); err != nil {
+					return err
+				}
 			}
 		}
 		for _, receipt := range batch.Receipts {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image"
 	"strings"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
@@ -9,8 +10,9 @@ import (
 
 type paste struct {
 	strings.Builder
-	focus  focus
-	chatID string
+	focus   focus
+	chatID  string
+	discard bool
 }
 
 // While bracketed paste is active all key events are data, never actions.
@@ -22,15 +24,18 @@ func (a *app) event(ev tcell.Event) bool {
 	case *tcell.EventFocus:
 		wasBlurred := a.blurred
 		a.blurred = !ev.Focused
-		if !a.blurred && wasBlurred {
+		if a.blurred && a.paste != nil {
+			a.paste.discard = true
+		}
+		if !a.blurred && wasBlurred && a.maskOnBlur() {
 			a.reveal()
 		}
 	case *tcell.EventPaste:
 		if ev.Start() {
-			a.paste = &paste{focus: a.focus, chatID: a.selected.ID}
+			a.paste = &paste{focus: a.focus, chatID: a.selected.ID, discard: !a.chatActive()}
 		} else if p := a.paste; p != nil {
 			a.paste = nil
-			if a.visible() && a.interactive() && !a.layout.tooSmall && p.focus == a.focus && p.chatID == a.selected.ID {
+			if !p.discard && a.chatActive() && a.interactive() && !a.layout.tooSmall && p.focus == a.focus && p.chatID == a.selected.ID {
 				if p.Len() > model.MaxTextBytes {
 					a.notify("El texto pegado supera los 16 KiB. No se ha añadido.")
 					break
@@ -76,6 +81,9 @@ func (a *app) event(ev tcell.Event) bool {
 
 func (a *app) key(ev *tcell.EventKey) bool {
 	k := ev.Key()
+	if a.blurred && k != tcell.KeyCtrlC {
+		return false
+	}
 	switch k {
 	case tcell.KeyCtrlC:
 		return true
@@ -88,13 +96,18 @@ func (a *app) key(ev *tcell.EventKey) bool {
 	case tcell.KeyCtrlL:
 		a.sync, a.want = true, all
 		a.markFailed = ""
+		a.history.retryPreviews()
 		return false
 	}
-	if a.hidden || a.blurred || a.revalidating {
+	if a.hidden || a.revalidating {
 		return false
 	}
 	if !a.interactive() {
 		return k == tcell.KeyEsc || (k == tcell.KeyEnter && a.opts.LoginOnly && a.status.Online)
+	}
+	if k == tcell.KeyF2 || k == tcell.KeyF3 {
+		a.toggleDisplay(k)
+		return false
 	}
 	if k == tcell.KeyF1 || (a.focus == list && k == tcell.KeyRune && ev.Rune() == '?') {
 		a.help, a.helpTop = !a.help, 0
@@ -117,10 +130,25 @@ func (a *app) key(ev *tcell.EventKey) bool {
 		}
 		return false
 	}
+	if a.history.zoom != "" {
+		switch k {
+		case tcell.KeyF4, tcell.KeyEsc, tcell.KeyEnter:
+			a.history.zoomTo("")
+		case tcell.KeyLeft, tcell.KeyUp:
+			a.history.stepImage(-1)
+		case tcell.KeyRight, tcell.KeyDown:
+			a.history.stepImage(1)
+		}
+		return false
+	}
 	if a.layout.tooSmall {
 		return false
 	}
 	switch k {
+	case tcell.KeyF4:
+		if a.display.ShowMedia && a.layout.mainWidth > 0 {
+			a.history.enlarge()
+		}
 	case tcell.KeyCtrlK:
 		if a.focus == findText || a.focus == selectReply {
 			a.newest()
@@ -340,11 +368,22 @@ func (a *app) editKey(ev *tcell.EventKey) {
 }
 
 func (a *app) mouse(ev *tcell.EventMouse) {
-	if !a.visible() || !a.interactive() || a.layout.tooSmall {
+	if !a.active() || !a.interactive() || a.layout.tooSmall {
 		return
 	}
 	x, y := ev.Position()
 	b := ev.Buttons()
+	if a.history.zoom != "" {
+		switch {
+		case b&tcell.WheelUp != 0:
+			a.history.stepImage(-1)
+		case b&tcell.WheelDown != 0:
+			a.history.stepImage(1)
+		case b&tcell.Button1 != 0:
+			a.history.zoomTo("")
+		}
+		return
+	}
 	if x < a.layout.sidebar {
 		switch {
 		case b&tcell.WheelUp != 0:
@@ -378,6 +417,13 @@ func (a *app) mouse(ev *tcell.EventMouse) {
 			a.focus = list
 		} else if y >= a.layout.inputY && y < a.p.height-2 {
 			a.open()
+		} else if a.display.ShowMedia {
+			for _, area := range a.history.shown {
+				if image.Pt(x, y).In(area.Rectangle) {
+					a.history.zoomTo(area.id)
+					return
+				}
+			}
 		}
 	}
 }

@@ -22,7 +22,7 @@ import (
 	sqlite3 "github.com/omnilium/go-sqlcipher"
 )
 
-const currentSchemaVersion = 2
+const currentSchemaVersion = 3
 
 const migrateV1ToV2 = `
 ALTER TABLE wc_chats ADD COLUMN preview TEXT NOT NULL DEFAULT '';
@@ -47,6 +47,9 @@ var (
 
 //go:embed schema.sql
 var schema string
+
+//go:embed display.sql
+var migrateV2ToV3 string
 
 type Store struct {
 	db    *sql.DB
@@ -323,7 +326,7 @@ func (s *Store) initialize(ctx context.Context) error {
 		if !needsWork {
 			return nil
 		}
-	} else if version != 0 && version != 1 {
+	} else if version < 0 || version > currentSchemaVersion {
 		return errors.New("la base de datos requiere una versión más reciente de WhatsCLI")
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
@@ -333,13 +336,18 @@ func (s *Store) initialize(ctx context.Context) error {
 		}
 		switch version {
 		case 0:
-			if _, err := tx.ExecContext(ctx, schema); err != nil {
+			if _, err := tx.ExecContext(ctx, schema+migrateV2ToV3); err != nil {
 				return fmt.Errorf("no se pudo preparar el índice de mensajes: %w", err)
 			}
 			return nil
 		case 1:
 			if _, err := tx.ExecContext(ctx, migrateV1ToV2); err != nil {
 				return fmt.Errorf("no se pudo actualizar el índice de mensajes: %w", err)
+			}
+			fallthrough
+		case 2:
+			if _, err := tx.ExecContext(ctx, migrateV2ToV3); err != nil {
+				return fmt.Errorf("no se pudieron preparar las vistas previas: %w", err)
 			}
 		case currentSchemaVersion:
 		default:
@@ -364,6 +372,7 @@ func (s *Store) Clear(ctx context.Context) error {
 			DELETE FROM wc_chats;
 			DELETE FROM wc_aliases;
 			DELETE FROM wc_sends;
+			DELETE FROM wc_display;
 			DELETE FROM sqlite_sequence WHERE name IN ('wc_messages','wc_chats');
 			INSERT INTO wc_search(wc_search) VALUES('rebuild');`)
 		return err

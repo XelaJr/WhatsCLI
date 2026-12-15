@@ -18,9 +18,9 @@ func (c *Client) NewMessageID() string {
 	return c.wa.GenerateMessageID()
 }
 
-// begin serializes logout and sends, including preparation. Unlike a mutex,
-// waiting for a send slot can be canceled before anything is sent.
-func (c *Client) begin(ctx context.Context) (context.Context, func(), error) {
+// Sends and logout share a slot. A slow preview has its own slot so it
+// can't delay either of them. Closing cancels and joins both.
+func (c *Client) begin(ctx context.Context, slot chan struct{}) (context.Context, func(), error) {
 	c.lifecycle.Lock()
 	if c.closed || c.ctx == nil || !c.state.Load().Online {
 		c.lifecycle.Unlock()
@@ -35,14 +35,14 @@ func (c *Client) begin(ctx context.Context) (context.Context, func(), error) {
 	case <-c.ctx.Done():
 		c.workers.Done()
 		return nil, nil, model.ErrOffline
-	case c.outbound <- struct{}{}:
+	case slot <- struct{}{}:
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
 	end := func() {
 		stop()
 		cancel()
-		<-c.outbound
+		<-slot
 		c.workers.Done()
 	}
 	if ctx.Err() != nil || c.ctx.Err() != nil || !c.state.Load().Online || !c.api.IsLoggedIn() || !c.api.IsConnected() {
@@ -56,7 +56,7 @@ func (c *Client) Logout(ctx context.Context) error {
 	if !c.Linked() {
 		return model.ErrUnlinked
 	}
-	ctx, end, err := c.begin(ctx)
+	ctx, end, err := c.begin(ctx, c.outbound)
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func (c *Client) Logout(ctx context.Context) error {
 // Send returns the timestamp from the server acknowledgement, never the
 // local wall-clock time. An ambiguous timeout must not be blindly retried.
 func (c *Client) Send(ctx context.Context, m model.Message, quoted *model.Message, expiration uint32) (int64, error) {
-	ctx, end, err := c.begin(ctx)
+	ctx, end, err := c.begin(ctx, c.outbound)
 	if err != nil {
 		return 0, err
 	}

@@ -39,6 +39,8 @@ Si ya tienes el ejecutable, abre una terminal y prueba la demo. En Windows puede
 whatscli --demo
 ```
 
+Abre el chat de Clara y pulsa **F2** para ver la foto y el sticker de ejemplo. Con **F4** puedes ampliarlos y con **Esc** vuelves a la conversación. **F1** muestra los atajos y el estado de los ajustes de pantalla.
+
 Para utilizar tu cuenta, abre `whatscli` en una terminal interactiva. En el móvil, entra en **WhatsApp → Dispositivos vinculados → Vincular un dispositivo** y escanea el QR. No lo compartas. Si no cabe, reduce el zoom o amplía la ventana hasta el tamaño que indica la aplicación.
 
 Deja abierta la sesión durante la primera sincronización. WhatsApp decide cuánto historial entrega. Puedes salir con **Ctrl+C** y volver con `whatscli`. El cliente recuperará la sesión mientras siga vinculada y puedas desbloquear el perfil. Si WhatsApp la revoca, tendrás que volver a escanear el QR.
@@ -106,10 +108,25 @@ La instalación deja el ejecutable en `~/.local/bin/whatscli`. Si esa carpeta no
 | Ctrl+J | Insertar un salto de línea |
 | Intro mientras escribes | Enviar al destinatario visible |
 | Ctrl+P | Ocultar o volver a mostrar el contenido |
-| F1 | Ver la ayuda completa y el identificador de destino |
+| F1 | Consultar los atajos, los ajustes de pantalla y el identificador de destino |
+| F2 | Mostrar u ocultar las fotos y los stickers del historial |
+| F3 | Activar o desactivar la ocultación automática al perder el foco |
+| F4 o clic en una imagen | Ampliar la vista previa. Usa ← → o la rueda para cambiar y Esc para volver |
 | Ctrl+C | Cerrar y descartar los borradores |
 
-Al abrir un chat se actualiza el contador local. Las consultas JSON y MCP no lo modifican. Si pierdes el foco, las terminales compatibles ocultan automáticamente la conversación. **Ctrl+P solo oculta la pantalla**. Para dejar el ordenador, bloquéalo. Usa `NO_COLOR=1 whatscli` si prefieres los colores de tu terminal.
+Al abrir un chat se actualiza el contador local. Las consultas JSON y MCP no lo modifican. Usa `NO_COLOR=1 whatscli` si prefieres los colores de tu terminal.
+
+### Fotos y privacidad
+
+Cada perfil empieza con **las imágenes ocultas y la ocultación automática activada**. Puedes cambiar ambos ajustes también desde la ayuda de F1. La ventana principal los recuerda en el perfil cifrado. La demo descarta los cambios al salir.
+
+**F2** conserva el texto, el pie de foto y tu posición en la conversación. Con las imágenes visibles, WhatsCLI usa la miniatura incluida en cada mensaje. Si falta, puede descargar la imagen de WhatsApp cuando aparece en pantalla y hay conexión. Algunos mensajes antiguos solo tienen texto. Prueba **Ctrl+L** si falla una carga. En `--offline` solo se muestran las miniaturas disponibles localmente.
+
+**F4** amplía una de las imágenes visibles sin descargar nada más. Los stickers WebP animados se muestran con el primer fotograma. Kitty con `TERM=xterm-kitty` y sin multiplexor muestra gráficos nativos. En las demás terminales se usan bloques de color o caracteres en modo monocromo.
+
+**F3** decide si la conversación se oculta al cambiar de ventana o pestaña en las terminales que notifican el foco. Si desactivas esa protección, verás «Visible sin foco». El QR de vinculación siempre se oculta al perder el foco. **Ctrl+P** permite ocultar la pantalla manualmente en cualquier momento y hace falta volver a pulsarlo para recuperarla. Para dejar el ordenador, bloquéalo.
+
+En una ventana conectada a otra instancia mediante una sesión compartida, F3 se aplica solo a esa ventana. Las imágenes se ven exclusivamente en la interfaz que abre el perfil.
 
 ## Comandos
 
@@ -154,7 +171,7 @@ MCP ofrece `status`, `list_chats`, `read_messages` y `search_messages`. Solo anu
 
 ## Alcance
 
-Se pueden leer, buscar, enviar y responder mensajes de texto en conversaciones individuales y de grupo ya sincronizadas. La interfaz identifica los adjuntos compatibles y sus descripciones, sin descargar el archivo. No incluye llamadas, reproducción multimedia, envío de archivos ni creación de grupos. Los mensajes de una sola visualización se dejan para el móvil.
+Se pueden leer, buscar, enviar y responder mensajes de texto en conversaciones individuales y de grupo ya sincronizadas. La interfaz identifica los adjuntos y permite ver fotos y stickers compatibles. No incluye llamadas, reproducción de audio o vídeo, envío de archivos ni creación de grupos. Los mensajes de una sola visualización se dejan para el móvil.
 
 Para desvincular este dispositivo y retirar los datos locales usa `whatscli logout --confirm`. Si perdiste el acceso al perfil, retira primero el dispositivo desde el móvil y consulta [la recuperación de un perfil](SECURITY.md#recuperación-y-borrado).
 

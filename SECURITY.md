@@ -16,7 +16,13 @@ WhatsCLI es un cliente personal no oficial. Un dispositivo vinculado recibe mens
 
 ## Datos de los chats
 
-Se guardan el texto y metadatos necesarios para identificar el remitente, responder, buscar, ordenar y mostrar los recibos. La aplicación no descarga los archivos multimedia de las conversaciones. Las importaciones de historial procedentes del móvil sí requieren descargas. Sus referencias pendientes se guardan cifradas para poder reanudar la importación.
+Se guardan el texto y los metadatos necesarios para identificar el remitente, responder, buscar, ordenar y mostrar los recibos. Las importaciones de historial procedentes del móvil requieren descargas. Sus referencias pendientes se guardan cifradas para poder reanudar la importación.
+
+Para fotos y stickers, el perfil cifrado conserva la miniatura recibida con el mensaje (hasta 64 KiB) o, si falta, los datos necesarios para solicitar el archivo a WhatsApp y comprobarlo. Esto permite activar las vistas previas más tarde. **Con F2 desactivado no se solicitan imágenes ni se decodifican para mostrarlas.** Desactivar F2 limpia las vistas previas de la interfaz y conserva los datos del perfil.
+
+Al activar F2 solo se cargan imágenes que aparecen en la parte visible del historial. Si hace falta una descarga, se limita a 8 MiB y se procesa en memoria. WhatsCLI no escribe el archivo descargado en la carpeta de descargas ni en la base. Las vistas previas y los datos de descarga quedan fuera del canal compartido, JSON y MCP. Las descripciones siguen siendo texto del mensaje.
+
+El perfil guarda también el ajuste de privacidad de F3. Por defecto, la conversación se oculta al perder el foco si la terminal comunica ese cambio. Si desactivas la ocultación, cualquiera que vea la ventana podrá leerla y ver las imágenes ya cargadas. El QR mantiene la protección. Ctrl+P oculta la pantalla de forma manual en ambos modos. Estas medidas no bloquean la sesión del sistema ni impiden que una terminal grabe su contenido.
 
 Los mensajes de una sola visualización se representan mediante un aviso. Los temporales con caducidad conocida se filtran al vencer y se purgan. Si el cliente detecta que son temporales y desconoce el plazo, oculta su contenido. Se retienen identificadores mínimos para evitar duplicados, reaparición de mensajes vencidos y reutilización de claves de envío.
 

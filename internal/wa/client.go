@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,7 @@ func init() {
 // so the complete send path can be exercised without access to an account.
 type requests interface {
 	historyAPI
+	Download(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
 	IsLoggedIn() bool
 	IsConnected() bool
 	SendMessage(context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
@@ -56,6 +58,7 @@ type Client struct {
 	closed                     bool
 	workers                    sync.WaitGroup
 	outbound                   chan struct{}
+	downloads                  chan struct{}
 	groupsOnce                 sync.Once
 }
 
@@ -90,6 +93,7 @@ func New(ctx context.Context, db *sql.DB, sink model.Sink) (*Client, error) {
 		return nil, errors.New("hay varias sesiones de WhatsApp en este perfil")
 	}
 	transport := whatsmeow.NewClient(device, nil)
+	transport.SetMediaHTTPClient(&http.Client{Transport: previewTransport{http.DefaultTransport}})
 	transport.InitialAutoReconnect = device.ID != nil
 	// Defer acknowledgement of incoming messages until Apply succeeds. Never
 	// persist the library's additional retry/decrypted payload caches.
@@ -108,6 +112,7 @@ func New(ctx context.Context, db *sql.DB, sink model.Sink) (*Client, error) {
 		bootstrapDone: device.ID != nil,
 		imports:       make(chan struct{}, 1),
 		outbound:      make(chan struct{}, 1),
+		downloads:     make(chan struct{}, 1),
 		book:          directory{lids: container.LIDMap},
 	}
 	if err := c.prepareImports(ctx); err != nil {

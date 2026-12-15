@@ -24,22 +24,29 @@ const (
 	styleActive
 	styleQR
 	styleCount
+	styleImage // packed RGB pair, outside the fixed palette
 )
 
+const backgroundRGB = 0x12171e
+
 type palette struct {
-	styles [styleCount]tcell.Style
+	styles                                                                               [styleCount]tcell.Style
+	colorCount                                                                           int
+	monochrome                                                                           bool
 	text, bold, muted, mutedItalic, line, accent, name, warning, selected, active, qrInk styleID
 }
 
 func colors(s tcell.Screen) palette {
 	p := palette{
-		text: styleText, bold: styleBold, muted: styleMuted, mutedItalic: styleMutedItalic,
+		colorCount: s.Colors(),
+		text:       styleText, bold: styleBold, muted: styleMuted, mutedItalic: styleMutedItalic,
 		line: styleLine, accent: styleAccent, name: styleName, warning: styleWarning,
 		selected: styleSelected, active: styleActive, qrInk: styleQR,
 	}
 	base := tcell.StyleDefault
 	p.styles[styleQR] = base.Foreground(tcell.NewHexColor(0x000000)).Background(tcell.NewHexColor(0xffffff))
-	if os.Getenv("NO_COLOR") != "" || s.Colors() < 16 {
+	if os.Getenv("NO_COLOR") != "" || p.colorCount < 16 {
+		p.monochrome = true
 		p.styles[styleText] = base
 		p.styles[styleBold] = base.Bold(true)
 		p.styles[styleMuted] = base.Dim(true)
@@ -53,7 +60,7 @@ func colors(s tcell.Screen) palette {
 		return p
 	}
 	// Both foreground and background are explicit, including in light terminals.
-	base = base.Background(tcell.NewHexColor(0x12171e))
+	base = base.Background(tcell.NewHexColor(backgroundRGB))
 	fg := func(rgb int32) tcell.Style { return base.Foreground(tcell.NewHexColor(rgb)) }
 	text := fg(0xd9e1eb)
 	muted := fg(0x95a6ba)
@@ -136,10 +143,11 @@ func glyphString(r rune) string {
 // pixel is 8 bytes with zero pointers so frame clears and diffs avoid GC write
 // barriers and compare as a single 64-bit word for normal cells.
 // r > 0: single rune; r == 0: wide continuation; r == -1: cluster at clusters[extra-1].
+// For styleImage, r stores the top RGB + 1 and lower/extra the bottom RGB.
 type pixel struct {
 	r     rune
 	style styleID
-	_     uint8
+	lower uint8
 	extra uint16
 }
 
@@ -149,6 +157,7 @@ type pixel struct {
 type painter struct {
 	screen tcell.Screen
 	palette
+	graphics            *kittyGraphics
 	width, height       int
 	frame, last, blank  []pixel
 	clusters, prevClust []string
@@ -156,7 +165,15 @@ type painter struct {
 	lastX, lastY        int
 }
 
-func newPainter(s tcell.Screen) *painter { return &painter{screen: s, palette: colors(s)} }
+func newPainter(s tcell.Screen) *painter {
+	p := &painter{screen: s, palette: colors(s)}
+	if !p.monochrome && os.Getenv("TERM") == "xterm-kitty" && os.Getenv("TMUX") == "" && os.Getenv("STY") == "" {
+		if tty, ok := s.Tty(); ok && tty != nil {
+			p.graphics = &kittyGraphics{out: tty}
+		}
+	}
+	return p
+}
 
 func (p *painter) begin() {
 	w, h := p.screen.Size()
@@ -179,6 +196,10 @@ func (p *painter) begin() {
 }
 
 func (p *painter) show(sync bool) {
+	if p.graphics != nil {
+		p.graphics.removeHidden(sync)
+		defer p.graphics.show()
+	}
 	changed := sync || p.cursorX != p.lastX || p.cursorY != p.lastY
 	w, h := p.width, p.height
 	frame, last := p.frame, p.last
@@ -196,7 +217,13 @@ func (p *painter) show(sync bool) {
 				if cell == prev {
 					continue
 				}
-				p.screen.Put(x, y, glyphString(cell.r), p.styles[cell.style])
+				if cell.style == styleImage {
+					fg := p.imageColor(cell.r - 1)
+					bg := p.imageColor(int32(cell.lower)<<16 | int32(cell.extra))
+					p.screen.Put(x, y, "▀", tcell.StyleDefault.Foreground(fg).Background(bg))
+				} else {
+					p.screen.Put(x, y, glyphString(cell.r), p.styles[cell.style])
+				}
 				changed = true
 				continue
 			}
@@ -402,13 +429,21 @@ func (p *painter) input(x, y, width int, e editor) {
 }
 
 func (p *painter) hints(y int, items ...string) {
-	x := 1
+	p.hintsFrom(1, y, items...)
+}
+
+func (p *painter) hintsFrom(x, y int, items ...string) int {
+	gap := 3
+	if p.width < 100 {
+		gap = 2
+	}
 	for _, item := range items {
 		key, action, _ := strings.Cut(item, " ")
 		if x+cells(item) > p.width {
 			continue
 		}
 		x = p.put(x, y, p.width-x, key, p.accent) + 1
-		x = p.put(x, y, p.width-x, action, p.muted) + 3
+		x = p.put(x, y, p.width-x, action, p.muted) + gap
 	}
+	return x
 }
