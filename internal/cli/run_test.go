@@ -61,6 +61,26 @@ func query(t *testing.T, dir, text string, exit int, args ...string) json.RawMes
 	return nil
 }
 
+func TestLicenseWithoutProfile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "no-profile")
+	output, diag := invoke(t, dir, "", 0, "license")
+	if diag != "" {
+		t.Fatal(diag)
+	}
+	for _, s := range []string{"GPL-3.0-only", "END OF TERMS AND CONDITIONS", "go.mau.fi/libsignal", "ZETETIC LLC", "OpenSSL"} {
+		if !strings.Contains(output, s) {
+			t.Errorf("missing license text %q", s)
+		}
+	}
+	var data string
+	if err := json.Unmarshal(query(t, dir, "", 0, "license"), &data); err != nil || data != output {
+		t.Fatal("JSON license differs from the text version", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("license opened a profile", err)
+	}
+}
+
 func TestJSONDemo(t *testing.T) {
 	dir := t.TempDir()
 	data := query(t, dir, "", 0, "--demo", "chats", "--limit", "1")

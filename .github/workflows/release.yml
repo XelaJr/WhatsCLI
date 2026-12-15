@@ -79,6 +79,10 @@ jobs:
             RAW_VERSION="0.0.0-dev.${GITHUB_SHA:0:7}"
           fi
           VERSION="${RAW_VERSION#v}"
+          [[ "$VERSION" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,100}$ ]] || {
+            echo "Invalid version label" >&2
+            exit 1
+          }
           ARCHIVE_NAME="whatscli_${VERSION}_${GOOS_TARGET}_${GOARCH_TARGET}.${ARCHIVE_EXT}"
           {
             echo "VERSION=${VERSION}"
@@ -98,6 +102,7 @@ jobs:
           mkdir -p /tmp/openssl-static
           ln -sf "${LIBCRYPTO_A}" /tmp/openssl-static/libcrypto.a
           {
+            echo "OPENSSL_PACKAGE=$(dpkg-query -W -f='${Version}' libssl-dev)"
             echo "CGO_ENABLED=1"
             echo "CGO_LDFLAGS=-L/tmp/openssl-static"
           } >> "${GITHUB_ENV}"
@@ -113,6 +118,7 @@ jobs:
           mkdir -p /tmp/openssl-static
           cp "${OPENSSL_PREFIX}/lib/libcrypto.a" /tmp/openssl-static/libcrypto.a
           {
+            echo "OPENSSL_PACKAGE=$("$OPENSSL_PREFIX/bin/openssl" version | awk '{print $2}')"
             echo "CGO_ENABLED=1"
             echo "CGO_CFLAGS=-I${OPENSSL_PREFIX}/include"
             echo "CGO_LDFLAGS=-L/tmp/openssl-static -Wl,-search_paths_first"
@@ -128,6 +134,14 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-openssl
+
+      - name: Record the MSYS2 OpenSSL source package
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          package="$(pacman -Q mingw-w64-ucrt-x86_64-openssl | cut -d' ' -f2)"
+          echo "OPENSSL_PACKAGE=$package" >> "$GITHUB_ENV"
 
       - name: Configure Windows build environment
         if: runner.os == 'Windows'
@@ -183,8 +197,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ldd bin/whatscli
-          if ldd bin/whatscli | grep -qiE 'crypto|ssl'; then
+          libraries="$(ldd bin/whatscli)"
+          echo "$libraries"
+          if grep -qiE 'crypto|ssl' <<< "$libraries"; then
             echo "ERROR: Linux binary dynamically links libcrypto/libssl" >&2
             exit 1
           fi
@@ -194,8 +209,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          otool -L bin/whatscli
-          if otool -L bin/whatscli | grep -qiE 'crypto|ssl|homebrew|/usr/local/'; then
+          libraries="$(otool -L bin/whatscli)"
+          echo "$libraries"
+          if grep -qiE 'crypto|ssl|homebrew|/usr/local/' <<< "$libraries"; then
             echo "ERROR: macOS binary has external dynamic library dependencies" >&2
             exit 1
           fi
@@ -246,15 +262,19 @@ jobs:
           python.exe -B scripts/smoke_windows.py bin\whatscli.exe
           if ($LASTEXITCODE -ne 0) { throw "smoke_windows.py failed with code $LASTEXITCODE" }
 
+      - name: Record source locations and package the matching source tree
+        shell: bash
+        run: bash scripts/release_sources.sh "${{ matrix.goos }}_${{ matrix.goarch }}" "$VERSION" "$OPENSSL_PACKAGE"
+
       - name: Package release archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist stage
-          cp bin/whatscli README.md SECURITY.md stage/
-          if [[ -f LICENSE ]]; then cp LICENSE stage/; fi
-          (cd stage && tar -czf "../dist/${ARCHIVE_NAME}" *)
+          cp bin/whatscli README.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md stage/
+          cp dist/*.sources.md stage/SOURCES.md
+          tar -czf "dist/${ARCHIVE_NAME}" -C stage whatscli README.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md SOURCES.md
           ls -lh "dist/${ARCHIVE_NAME}"
 
       - name: Package release archive (Windows)
@@ -263,8 +283,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
-          Copy-Item -LiteralPath bin\whatscli.exe, README.md, SECURITY.md -Destination stage\
-          if (Test-Path -LiteralPath LICENSE) { Copy-Item -LiteralPath LICENSE -Destination stage\ }
+          Copy-Item -LiteralPath bin\whatscli.exe, README.md, SECURITY.md, LICENSE, THIRD_PARTY_NOTICES.md -Destination stage\
+          Copy-Item -Path 'dist\*.sources.md' -Destination 'stage\SOURCES.md'
           Compress-Archive -Path stage\* -DestinationPath "dist\$($env:ARCHIVE_NAME)" -Force
           Get-Item "dist\$($env:ARCHIVE_NAME)"
 
@@ -272,7 +292,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/${{ env.ARCHIVE_NAME }}
+          path: dist/*
           if-no-files-found: error
 
   release:
@@ -290,12 +310,20 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Generate SHA-256 checksums
+      - name: Assemble source links and generate SHA-256 checksums
         shell: bash
         run: |
           set -euo pipefail
           cd dist
-          LC_ALL=C sha256sum whatscli_* > checksums.txt
+          printf '# Fuentes de WhatsCLI\n\n' > SOURCES.md
+          for target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64 windows_amd64; do
+            cat "$target.sources.md" >> SOURCES.md
+            rm "$target.sources.md"
+          done
+          test -s LICENSE
+          test -s THIRD_PARTY_NOTICES.md
+          test -s whatscli_*_source.tar.gz
+          LC_ALL=C sha256sum whatscli_* LICENSE THIRD_PARTY_NOTICES.md SOURCES.md > checksums.txt
           cat checksums.txt
 
       - name: Upload release bundle artifact
@@ -314,6 +342,8 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
+          BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          NOTES="[GPL-3.0-only]($BASE/LICENSE) · [Avisos de terceros]($BASE/THIRD_PARTY_NOTICES.md) · [Código fuente y módulos de Go]($BASE/whatscli_${TAG#v}_source.tar.gz) · [Fuentes por plataforma]($BASE/SOURCES.md)"
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/* --repo "${GITHUB_REPOSITORY}" --clobber
           else
@@ -324,6 +354,7 @@ jobs:
             gh release create "${TAG}" dist/* \
               --repo "${GITHUB_REPOSITORY}" \
               --title "WhatsCLI ${TAG}" \
+              --notes "$NOTES" \
               --generate-notes \
               --verify-tag \
               "${EXTRA_ARGS[@]}"

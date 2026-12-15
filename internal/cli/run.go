@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/XelaJr/WhatsCLI"
 	"github.com/XelaJr/WhatsCLI/internal/app"
 	"github.com/XelaJr/WhatsCLI/internal/mcpserver"
 	"github.com/XelaJr/WhatsCLI/internal/model"
@@ -65,6 +66,8 @@ func (o options) execute(ctx context.Context, version string, in io.Reader, stde
 		return usage, nil
 	case "version":
 		return version, nil
+	case "license":
+		return whatscli.Licenses(), nil
 	case "forget":
 		if err = app.Forget(o.dir); err != nil {
 			return nil, err
