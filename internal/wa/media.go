@@ -26,30 +26,32 @@ func validImageSource(src imageSource) bool {
 }
 
 func previewSource(thumb []byte, src imageSource) *model.Media {
+	var data model.Media
 	if len(thumb) > 0 && len(thumb) <= model.MaxThumbnailBytes {
 		// Check only the signature here. Decoding belongs to the viewer
 		// and must never run during background history imports.
 		switch http.DetectContentType(thumb) {
 		case "image/jpeg", "image/png", "image/webp":
-			return &model.Media{Thumbnail: thumb}
+			data.Thumbnail = thumb
 		}
 	}
-	if sticker, ok := src.(*waE2E.StickerMessage); ok && sticker.GetIsLottie() {
+	sticker, _ := src.(*waE2E.StickerMessage)
+	if !sticker.GetIsLottie() && validImageSource(src) {
+		// Photos and stickers both use whatsmeow.MediaImage. Keep the
+		// authenticated path alongside the thumbnail for explicit enlargement.
+		// Sender-supplied URLs and unrelated message fields stay out.
+		ref, err := proto.Marshal(&waE2E.ImageMessage{
+			DirectPath: new(src.GetDirectPath()), MediaKey: src.GetMediaKey(),
+			FileSHA256: src.GetFileSHA256(), FileEncSHA256: src.GetFileEncSHA256(),
+		})
+		if err == nil {
+			data.Download = ref
+		}
+	}
+	if data.Thumbnail == nil && data.Download == nil {
 		return nil
 	}
-	if !validImageSource(src) {
-		return nil
-	}
-	// Both stickers and photos use whatsmeow.MediaImage. Only retain the
-	// fields required for authenticated download, never a sender-supplied URL.
-	ref, err := proto.Marshal(&waE2E.ImageMessage{
-		DirectPath: new(src.GetDirectPath()), MediaKey: src.GetMediaKey(),
-		FileSHA256: src.GetFileSHA256(), FileEncSHA256: src.GetFileEncSHA256(),
-	})
-	if err != nil {
-		return nil
-	}
-	return &model.Media{Download: ref}
+	return &data
 }
 
 type previewRequest struct{}
@@ -73,7 +75,7 @@ func (t previewTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-func (c *Client) DownloadPreview(ctx context.Context, ref []byte) ([]byte, error) {
+func (c *Client) DownloadImage(ctx context.Context, ref []byte) ([]byte, error) {
 	var im waE2E.ImageMessage
 	if proto.Unmarshal(ref, &im) != nil || !validImageSource(&im) {
 		return nil, model.ErrInvalid

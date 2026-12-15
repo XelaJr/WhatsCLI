@@ -45,6 +45,28 @@ var lighthouse []byte
 //go:embed media/corazon.webp
 var heart []byte
 
+//go:embed media/faro-completo.jpg
+var fullLighthouse []byte
+
+//go:embed media/corazon-completo.webp
+var fullHeart []byte
+
+// Keep the full-size fixtures out of the index. The demo follows the same
+// two-stage loading path as a linked profile without touching the network.
+func (Transport) DownloadImage(ctx context.Context, ref []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch string(ref) {
+	case "demo:faro":
+		return fullLighthouse, nil
+	case "demo:corazon":
+		return fullHeart, nil
+	default:
+		return nil, model.ErrNotFound
+	}
+}
+
 func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
 	const minute = time.Minute
 	const hour = time.Hour
@@ -126,11 +148,11 @@ func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
 			}
 			if strings.HasPrefix(content, "[Foto]") {
 				m.Kind = "image"
-				m.Media = &model.Media{Thumbnail: lighthouse}
+				m.Media = &model.Media{Thumbnail: lighthouse, Download: []byte("demo:faro")}
 			}
 			if content == "[Sticker]" {
 				m.Kind = "sticker"
-				m.Media = &model.Media{Thumbnail: heart}
+				m.Media = &model.Media{Thumbnail: heart, Download: []byte("demo:corazon")}
 			}
 			if strings.HasPrefix(content, "[Audio]") {
 				m.Kind = "audio"

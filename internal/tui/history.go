@@ -51,6 +51,7 @@ type timeline struct {
 	shown          []imageArea
 	zoom           string
 	zoomTile       imageTile
+	detail         imageDetail
 }
 
 func (h *timeline) invalidate() {

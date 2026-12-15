@@ -20,7 +20,13 @@ type paste struct {
 func (a *app) event(ev tcell.Event) bool {
 	switch ev := ev.(type) {
 	case *tcell.EventResize:
-		a.sync = true
+		// tcell already invalidates text on resize. Sync also erases
+		// Kitty's image IDs, so just replace their placements here.
+		if g := a.p.graphics; g != nil && len(g.last) > 0 {
+			g.resized = true
+		} else {
+			a.sync = true
+		}
 	case *tcell.EventFocus:
 		wasBlurred := a.blurred
 		a.blurred = !ev.Focused
@@ -131,14 +137,7 @@ func (a *app) key(ev *tcell.EventKey) bool {
 		return false
 	}
 	if a.history.zoom != "" {
-		switch k {
-		case tcell.KeyF4, tcell.KeyEsc, tcell.KeyEnter:
-			a.history.zoomTo("")
-		case tcell.KeyLeft, tcell.KeyUp:
-			a.history.stepImage(-1)
-		case tcell.KeyRight, tcell.KeyDown:
-			a.history.stepImage(1)
-		}
+		a.history.imageKey(ev)
 		return false
 	}
 	if a.layout.tooSmall {
@@ -236,6 +235,37 @@ func (a *app) key(ev *tcell.EventKey) bool {
 		}
 	}
 	return false
+}
+
+func (h *timeline) imageKey(ev *tcell.EventKey) {
+	d := &h.detail
+	switch ev.Key() {
+	case tcell.KeyF4, tcell.KeyEsc, tcell.KeyEnter:
+		h.zoomTo("")
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case '1', '+', '=':
+			d.setActual(true)
+		case '0', '-':
+			d.setActual(false)
+		}
+	case tcell.KeyPgUp:
+		h.stepImage(-1)
+	case tcell.KeyPgDn:
+		h.stepImage(1)
+	case tcell.KeyLeft, tcell.KeyRight, tcell.KeyUp, tcell.KeyDown:
+		step := 1
+		if ev.Key() == tcell.KeyLeft || ev.Key() == tcell.KeyUp {
+			step = -1
+		}
+		if !d.actual {
+			h.stepImage(step)
+		} else if ev.Key() == tcell.KeyLeft || ev.Key() == tcell.KeyRight {
+			d.pan(step, 0)
+		} else {
+			d.pan(0, step)
+		}
+	}
 }
 
 func (a *app) escape() {
@@ -374,11 +404,20 @@ func (a *app) mouse(ev *tcell.EventMouse) {
 	x, y := ev.Position()
 	b := ev.Buttons()
 	if a.history.zoom != "" {
+		d := &a.history.detail
 		switch {
-		case b&tcell.WheelUp != 0:
-			a.history.stepImage(-1)
-		case b&tcell.WheelDown != 0:
-			a.history.stepImage(1)
+		case b&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0:
+			step := 1
+			if b&(tcell.WheelUp|tcell.WheelLeft) != 0 {
+				step = -1
+			}
+			if !d.actual {
+				a.history.stepImage(step)
+			} else if ev.Modifiers()&tcell.ModShift != 0 || b&(tcell.WheelLeft|tcell.WheelRight) != 0 {
+				d.pan(step, 0)
+			} else {
+				d.pan(0, step)
+			}
 		case b&tcell.Button1 != 0:
 			a.history.zoomTo("")
 		}

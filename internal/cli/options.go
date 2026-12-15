@@ -179,6 +179,7 @@ Teclado y pantalla
   F2                               Mostrar u ocultar fotos y stickers
   F3                               Alternar la ocultación al perder el foco
   F4 o clic                        Ampliar una imagen visible
+  1 / 0 en Kitty                   Ver al 100 % o ajustar a la ventana
   Ctrl+P                           Ocultar la pantalla o volver al chat
 
 Consultas

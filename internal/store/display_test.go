@@ -54,6 +54,13 @@ func TestDisplayMigrationAndProfileIsolation(t *testing.T) {
 	if data, err := s.Media(ctx, m); err != nil || !bytes.Equal(data.Thumbnail, m.Media.Thumbnail) {
 		t.Fatal("resync did not fill missing thumbnail", err)
 	}
+	// A second sync can add a full-size reference to an existing thumbnail
+	// without overwriting trusted fields from the first accepted message.
+	m.Media = &model.Media{Thumbnail: []byte("replacement"), Download: []byte("original")}
+	apply(t, s, model.Batch{History: true, Messages: []model.Message{m}})
+	if data, err := s.Media(ctx, m); err != nil || string(data.Thumbnail) != "private" || string(data.Download) != "original" {
+		t.Fatal("resync should only fill missing media fields", err)
+	}
 	if err = s.Clear(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +144,7 @@ func TestOverlappingHistoryKeepsOnlyMatchingMedia(t *testing.T) {
 	for _, id := range []string{"same", "other-time", "other-sender", "existing"} {
 		src := inbound(lidID, id, "[Imagen]", 100)
 		src.SenderID, src.Kind = lidID, "image"
-		src.Media = &model.Media{Thumbnail: []byte("src")}
+		src.Media = &model.Media{Thumbnail: []byte("src"), Download: []byte("ref")}
 		dst := src
 		dst.ChatID, dst.SenderID, dst.Media = directID, directID, nil
 		switch id {
@@ -156,6 +163,9 @@ func TestOverlappingHistoryKeepsOnlyMatchingMedia(t *testing.T) {
 		data, err := s.Media(t.Context(), message(t, s, directID, id))
 		if string(data.Thumbnail) != expected || (expected == "" && !errors.Is(err, model.ErrNotFound)) {
 			t.Errorf("%s: wrong media after history merge (%v)", id, err)
+		}
+		if expected != "" && string(data.Download) != "ref" {
+			t.Errorf("%s: lost the attachment while merging thumbnails", id)
 		}
 	}
 }

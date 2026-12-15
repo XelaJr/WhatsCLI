@@ -85,7 +85,7 @@ func TestPreviewBoundsAndColorModes(t *testing.T) {
 	for i := 0; i < len(src.Pix); i += 4 {
 		src.Pix[i], src.Pix[i+3] = 255, 255
 	}
-	mini := decodePreview(t.Context(), encodePreview(src))
+	mini := decodePreview(t.Context(), encodeTerminalImage(t.Context(), src).data)
 	if mini == nil || mini.Rect.Size() != image.Pt(192, 96) {
 		t.Fatal("unexpected PNG preview size")
 	}

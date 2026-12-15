@@ -117,7 +117,9 @@ func (w *writer) mergeChat(old, target string) error {
 			JOIN wc_messages dst ON dst.jid=?1 AND dst.mid=src.mid
 			WHERE src.jid=?2 AND src.ts=dst.ts AND src.kind=dst.kind
 				AND src.mine=dst.mine AND (src.mine=1 OR src.sender_id=dst.sender_id)
-			ON CONFLICT(seq) DO NOTHING`,
+			ON CONFLICT(seq) DO UPDATE SET
+				thumbnail=coalesce(wc_media.thumbnail,excluded.thumbnail),
+				download=coalesce(wc_media.download,excluded.download)`,
 		"UPDATE OR IGNORE wc_messages SET jid=?1 WHERE jid=?2",
 		"UPDATE wc_sends SET jid=?1 WHERE jid=?2",
 	}

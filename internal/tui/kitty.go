@@ -2,39 +2,118 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/png"
 	"io"
 	"math/rand/v2"
+	"os"
+
+	"github.com/gdamore/tcell/v2"
 )
 
-// Only write locally re-encoded, bounded pixels to the alternate TTY. No
-// file names, incoming byte streams, message IDs or captions enter an APC.
+// Only locally re-encoded pixels enter an APC. This drops metadata and
+// eliminates the need for plaintext files, even for full-size photographs.
 // https://sw.kovidgoyal.net/kitty/graphics-protocol/
-func encodePreview(src *image.RGBA) []byte {
-	var b bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	if enc.Encode(&b, src) != nil {
+type terminalImage struct {
+	size image.Point
+	data []byte
+	rgb  bool // packed RGB24 for local photos, PNG otherwise
+}
+
+type imageBuffer struct {
+	ctx context.Context
+	bytes.Buffer
+}
+
+func (b *imageBuffer) Write(data []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return b.Buffer.Write(data)
+}
+
+func encodeTerminalImage(ctx context.Context, src image.Image) *terminalImage {
+	if src == nil || ctx.Err() != nil {
 		return nil
 	}
-	return b.Bytes()
+	// Convert JPEG and lossy WebP in one pass using draw's fast path.
+	// Small images, transparent stickers and remote terminals benefit
+	// from compression. Locally, sending large photos as RGB avoids
+	// another full-resolution encode and decode.
+	switch yuv := src.(type) {
+	case *image.YCbCr:
+		rgba := image.NewRGBA(yuv.Rect)
+		draw.Draw(rgba, yuv.Rect, yuv, yuv.Rect.Min, draw.Src)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if len(rgba.Pix) > burstBytes && os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == "" {
+			// The raster is opaque and tightly packed. Drop alpha in place.
+			data := rgba.Pix
+			n := 0
+			for i := 0; i < len(data); i += 4 {
+				data[n], data[n+1], data[n+2] = data[i], data[i+1], data[i+2]
+				n += 3
+			}
+			return &terminalImage{size: yuv.Rect.Size(), data: data[:n], rgb: true}
+		}
+		src = rgba
+	case *image.NYCbCrA:
+		// WebP supplies straight alpha. Preserve color at translucent
+		// edges without a lossy premultiply/unpremultiply round trip.
+		rgba := image.NewRGBA(yuv.Rect)
+		draw.Draw(rgba, yuv.Rect, &yuv.YCbCr, yuv.Rect.Min, draw.Src)
+		for y := range yuv.Rect.Dy() {
+			row := yuv.A[y*yuv.AStride:][:yuv.Rect.Dx()]
+			for x, alpha := range row {
+				rgba.Pix[y*rgba.Stride+x*4+3] = alpha
+			}
+		}
+		src = &image.NRGBA{Pix: rgba.Pix, Stride: rgba.Stride, Rect: rgba.Rect}
+	}
+	b := imageBuffer{ctx: ctx}
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if enc.Encode(&b, src) != nil || ctx.Err() != nil {
+		return nil
+	}
+	return &terminalImage{size: src.Bounds().Size(), data: b.Bytes()}
 }
 
 type placement struct {
-	src              *preview
+	src              *terminalImage
 	id               uint32
 	x, y, cols, rows int
-	first, total     int
+	first, total     int // visible rows of a thumbnail in the conversation
+	crop             image.Rectangle
+	inset            image.Point // sub-cell positioning for a 1:1 crop
 }
 
 type kittyGraphics struct {
 	out        io.Writer
 	last, next []placement
+	upload     *transmission
+	resized    bool
 }
 
-func (g *kittyGraphics) row(src *preview, x, y, cols, total, line int) {
+func (g *kittyGraphics) cellSize() image.Point {
+	if tty, ok := g.out.(interface {
+		WindowSize() (tcell.WindowSize, error)
+	}); ok {
+		if ws, err := tty.WindowSize(); err == nil && ws.Width > 0 && ws.Height > 0 {
+			w, h := ws.CellDimensions()
+			if w > 0 && h > 0 {
+				return image.Pt(w, h)
+			}
+		}
+	}
+	return image.Point{}
+}
+
+func (g *kittyGraphics) row(src *terminalImage, x, y, cols, total, line int) {
 	if n := len(g.next); n != 0 && g.next[n-1].src == src {
 		g.next[n-1].rows++
 		return
@@ -58,6 +137,8 @@ func (g *kittyGraphics) removeHidden(sync bool) {
 			}
 		}
 		if !keep {
+			// A delete also aborts a partially transmitted image.
+			g.upload = nil
 			fmt.Fprintf(g.out, "\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", prev.id)
 		}
 	}
@@ -68,42 +149,99 @@ func (g *kittyGraphics) show() {
 		cur := &g.next[i]
 		if cur.id == 0 {
 			cur.id = rand.Uint32() | 1
-			g.transmit(cur)
-		} else if i < len(g.last) && *cur == g.last[i] {
+			tx := &transmission{id: cur.id, terminalImage: cur.src}
+			// The full-size viewer always owns the entire viewport. Pump
+			// its large transfers between input events on the UI goroutine.
+			if cur.total == 0 && len(tx.data) > burstBytes {
+				g.upload = tx
+				continue
+			}
+			if err := tx.write(g.out, len(tx.data)); err != nil {
+				continue
+			}
+		} else if g.upload != nil || !g.resized && i < len(g.last) && *cur == g.last[i] {
 			continue
 		}
-		// Crop the source to the portion visible after scrolling. Replacing
-		// the same placement moves it without resending the image.
-		h := cur.src.image.Rect.Dy()
-		y := cur.first * h / cur.total
-		height := max(1, (cur.first+cur.rows)*h/cur.total-y)
-		fmt.Fprintf(g.out, "\x1b7\x1b[%d;%dH\x1b_Ga=p,i=%d,p=1,q=2,C=1,c=%d,r=%d,y=%d,h=%d\x1b\\\x1b8",
-			cur.y+1, cur.x+1, cur.id, cur.cols, cur.rows, y, height)
+		g.place(cur)
 	}
 	clear(g.last)
 	g.last, g.next = g.next, g.last[:0]
+	g.resized = false
 }
 
-func (g *kittyGraphics) transmit(p *placement) {
-	// Each direct transmission chunk carries at most 4096 base64 bytes.
-	// Send each complete escape sequence in a single terminal write.
-	buf := make([]byte, 0, 4096+64)
-	for data := p.src.png; len(data) > 0; {
-		n := min(3072, len(data))
-		buf = append(buf[:0], "\x1b_G"...)
-		if len(data) == len(p.src.png) {
-			buf = fmt.Appendf(buf, "a=t,f=100,i=%d,", p.id)
+func (g *kittyGraphics) place(cur *placement) {
+	crop := cur.crop
+	if cur.total > 0 {
+		// Scroll by replacing the placement without retransmitting the image.
+		h := cur.src.size.Y
+		y := cur.first * h / cur.total
+		bottom := max(y+1, (cur.first+cur.rows)*h/cur.total)
+		crop = image.Rect(0, y, cur.src.size.X, bottom)
+	}
+	cmd := fmt.Appendf(nil, "\x1b7\x1b[%d;%dH\x1b_Ga=p,i=%d,p=1,q=2,C=1,x=%d,y=%d,w=%d,h=%d",
+		cur.y+1, cur.x+1, cur.id, crop.Min.X, crop.Min.Y, crop.Dx(), crop.Dy())
+	if cur.cols > 0 && cur.rows > 0 {
+		cmd = fmt.Appendf(cmd, ",c=%d,r=%d", cur.cols, cur.rows)
+	} else {
+		// Omitting c,r bypasses resampling: one source pixel per screen pixel.
+		cmd = fmt.Appendf(cmd, ",X=%d,Y=%d", cur.inset.X, cur.inset.Y)
+	}
+	g.out.Write(append(cmd, "\x1b\\\x1b8"...))
+}
+
+// The terminal accepts at most 4096 base64 bytes per chunk. Keep a burst
+// short enough for focus events, privacy and cancellation between writes.
+const burstBytes = 32 * 3072
+
+type transmission struct {
+	*terminalImage
+	id     uint32
+	offset int
+	buf    []byte
+}
+
+func (tx *transmission) write(out io.Writer, budget int) error {
+	if tx.buf == nil {
+		tx.buf = make([]byte, 0, 4096+64)
+	}
+	end := min(len(tx.data), tx.offset+budget)
+	for tx.offset < end {
+		buf := append(tx.buf[:0], "\x1b_G"...)
+		if tx.offset == 0 {
+			if tx.rgb {
+				buf = fmt.Appendf(buf, "a=t,f=24,s=%d,v=%d,i=%d,", tx.size.X, tx.size.Y, tx.id)
+			} else {
+				buf = fmt.Appendf(buf, "a=t,f=100,i=%d,", tx.id)
+			}
 		}
-		if len(data) > n {
+		next := min(len(tx.data), tx.offset+3072)
+		if next < len(tx.data) {
 			buf = append(buf, "q=2,m=1;"...)
 		} else {
 			buf = append(buf, "q=2,m=0;"...)
 		}
-		buf = base64.StdEncoding.AppendEncode(buf, data[:n])
+		buf = base64.StdEncoding.AppendEncode(buf, tx.data[tx.offset:next])
 		buf = append(buf, '\x1b', '\\')
-		if _, err := g.out.Write(buf); err != nil {
-			return
+		n, err := out.Write(buf)
+		if err != nil {
+			return err
 		}
-		data = data[n:]
+		if n != len(buf) {
+			return io.ErrShortWrite
+		}
+		tx.offset = next
 	}
+	return nil
+}
+
+func (g *kittyGraphics) advance() error {
+	tx := g.upload
+	if err := tx.write(g.out, burstBytes); err != nil {
+		return err
+	}
+	if tx.offset == len(tx.data) {
+		g.upload = nil
+		g.place(&g.last[0])
+	}
+	return nil
 }

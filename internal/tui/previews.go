@@ -13,13 +13,15 @@ import (
 type preview struct {
 	message model.Message
 	image   *image.RGBA
-	png     []byte
+	native  *terminalImage
+	file    []byte // only if obtaining the preview required the actual attachment
 	tile    imageTile
 	err     error
 }
 
 type previewJob struct {
 	message model.Message
+	size    model.ImageSize
 	cancel  context.CancelFunc
 }
 
@@ -29,7 +31,7 @@ type previewResult struct {
 }
 
 type previewLoader struct {
-	source model.Previewer
+	source model.ImageSource
 	active *previewJob
 	busy   bool
 	done   chan previewResult
@@ -74,6 +76,7 @@ func (h *timeline) prunePreviews() {
 }
 
 func (h *timeline) retryPreviews() {
+	h.detail.err = nil
 	for id, p := range h.previews {
 		if p.err != nil {
 			delete(h.previews, id)
@@ -93,8 +96,20 @@ func (a *app) loadVisiblePreview() {
 		a.clearPreviews()
 		return
 	}
-	if !a.chatActive() || a.layout.tooSmall || a.layout.mainWidth == 0 || h.loading || l.source == nil {
+	if !a.active() || a.layout.tooSmall || a.layout.mainWidth == 0 || h.loading || l.source == nil {
 		l.cancel()
+		return
+	}
+	if h.zoom != "" {
+		entry := h.previews[h.zoom]
+		if entry == nil || a.p.graphics == nil || h.detail.full != nil || h.detail.err != nil {
+			l.cancel()
+			return
+		}
+		if l.active == nil || l.active.size != model.FullSize || !sameImage(l.active.message, entry.message) {
+			l.cancel()
+			a.loadImage(entry.message, model.FullSize, entry.file)
+		}
 		return
 	}
 	var next *model.Message
@@ -105,7 +120,7 @@ func (a *app) loadVisiblePreview() {
 			continue
 		}
 		m := &h.items[r.item]
-		if l.active != nil && sameImage(l.active.message, *m) {
+		if l.active != nil && l.active.size == model.PreviewSize && sameImage(l.active.message, *m) {
 			return
 		}
 		if next == nil && h.previews[m.ID] == nil {
@@ -113,31 +128,56 @@ func (a *app) loadVisiblePreview() {
 		}
 	}
 	l.cancel()
-	if next == nil || l.busy {
+	if next != nil {
+		a.loadImage(*next, model.PreviewSize, nil)
+	}
+}
+
+func (a *app) loadImage(m model.Message, size model.ImageSize, file []byte) {
+	l := &a.previews
+	if l.busy {
 		return
 	}
 	if l.done == nil {
 		l.done = make(chan previewResult, 1)
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
-	job := &previewJob{message: *next, cancel: cancel}
+	job := &previewJob{message: m, size: size, cancel: cancel}
 	native := a.p.graphics != nil
 	l.busy, l.active = true, job
 	a.wg.Go(func() {
 		defer cancel()
 		p := preview{message: job.message}
-		data, err := l.source.Preview(ctx, job.message)
-		p.err = err
-		if err == nil {
-			p.image = decodePreview(ctx, data)
-			if p.image == nil {
-				p.err = model.ErrInvalid
-			} else if native && ctx.Err() == nil {
-				p.png = encodePreview(p.image)
-			}
+		data := model.ImageData{Bytes: file, Size: model.FullSize}
+		if len(file) == 0 {
+			data, p.err = l.source.LoadImage(ctx, job.message, size)
+		}
+		if p.err == nil {
+			p.decode(ctx, data, size, native)
 		}
 		l.done <- previewResult{job, p}
 	})
+}
+
+func (p *preview) decode(ctx context.Context, data model.ImageData, size model.ImageSize, native bool) {
+	if size == model.FullSize {
+		if data.Size == model.FullSize {
+			p.native = encodeTerminalImage(ctx, decodeImage(ctx, data.Bytes))
+		}
+		if p.native == nil {
+			p.err = model.ErrInvalid
+		}
+		return
+	}
+	p.image = decodePreview(ctx, data.Bytes)
+	if p.image == nil {
+		p.err = model.ErrInvalid
+	} else if native {
+		p.native = encodeTerminalImage(ctx, p.image)
+		if data.Size == model.FullSize {
+			p.file = data.Bytes
+		}
+	}
 }
 
 func (a *app) previewReady(r previewResult) {
@@ -148,8 +188,24 @@ func (a *app) previewReady(r previewResult) {
 	}
 	l.active = nil
 	m := r.message
-	if !a.display.ShowMedia || !a.chatActive() || !a.interactive() || a.selected.ID != m.ChatID ||
+	if !a.display.ShowMedia || !a.active() || !a.interactive() || a.selected.ID != m.ChatID ||
 		(m.ExpiresAt > 0 && m.ExpiresAt <= time.Now().Unix()) {
+		return
+	}
+	if errors.Is(r.err, model.ErrLocked) || errors.Is(r.err, model.ErrForbidden) || errors.Is(r.err, model.ErrUnlinked) {
+		// A media read can observe a revocation before the next snapshot.
+		// Apply it now and invalidate any older read still in flight.
+		a.generation++
+		a.apply(snapshot{generation: a.generation, status: a.status, fields: messages, query: a.messageQuery(), pageErr: r.err})
+		return
+	}
+	if r.job.size == model.FullSize {
+		if current := h.previews[h.zoom]; current != nil && sameImage(current.message, m) {
+			h.detail.full, h.detail.err = r.native, r.err
+		}
+		return
+	}
+	if h.zoom != "" {
 		return
 	}
 	// Recheck the placeholder in the current viewport. Replacing just that
@@ -162,6 +218,17 @@ func (a *app) previewReady(r previewResult) {
 		}
 		if h.previews == nil {
 			h.previews = make(map[string]*preview)
+		}
+		if len(r.file) > 0 {
+			// Never retain more than one download budget across the page.
+			// This lets F4 reuse a download made for a thumbnail-less sticker.
+			left := model.MaxImageBytes - len(r.file)
+			for _, entry := range h.previews {
+				if len(entry.file) > left {
+					entry.file = nil
+				}
+				left -= len(entry.file)
+			}
 		}
 		h.previews[m.ID] = &r.preview
 		n := r.inlineRows(h.width, h.previewHeight, h.monochrome) - 1
@@ -203,8 +270,8 @@ func (h *timeline) appendPreview(i, width int, anchored bool) {
 }
 
 func (p *painter) imageRow(x, y int, entry *preview, t *imageTile, line int) {
-	if p.graphics != nil && len(entry.png) != 0 {
-		p.graphics.row(entry, x, y, t.cols, t.rows, line)
+	if p.graphics != nil && entry.native != nil {
+		p.graphics.row(entry.native, x, y, t.cols, t.rows, line)
 		return
 	}
 	offset := y*p.width + x

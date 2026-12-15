@@ -15,11 +15,19 @@ import (
 
 func finishPreviews(t testing.TB, a *app) {
 	t.Helper()
+	// Decoding the full-size fixtures under the race detector can take
+	// longer than the ordinary event timeout on slower runners.
+	deadline := time.After(15 * time.Second)
 	for n := 0; a.previews.busy; n++ {
 		if n > len(a.history.items) {
 			t.Fatal("repeated preview work")
 		}
-		a.previewReady(take(t, a.previews.done))
+		select {
+		case result := <-a.previews.done:
+			a.previewReady(result)
+		case <-deadline:
+			t.Fatal("image worker timed out")
+		}
 		a.draw()
 	}
 }
@@ -109,10 +117,10 @@ func TestPreviewsKeepReadingPosition(t *testing.T) {
 	}
 }
 
-type previewFunc func(context.Context, model.Message) ([]byte, error)
+type imageSourceFunc func(context.Context, model.Message, model.ImageSize) (model.ImageData, error)
 
-func (fn previewFunc) Preview(ctx context.Context, m model.Message) ([]byte, error) {
-	return fn(ctx, m)
+func (fn imageSourceFunc) LoadImage(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+	return fn(ctx, m, size)
 }
 
 func TestLatePreviewCannotSurviveNavigationOrPrivacy(t *testing.T) {
@@ -121,10 +129,10 @@ func TestLatePreviewCannotSurviveNavigationOrPrivacy(t *testing.T) {
 			t.Setenv("NO_COLOR", "")
 			a, s, _ := fixture(t, 100, 24)
 			started := make(chan struct{})
-			a.previews.source = previewFunc(func(ctx context.Context, m model.Message) ([]byte, error) {
+			a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
 				close(started)
 				<-ctx.Done()
-				return m.Media.Thumbnail, nil
+				return model.ImageData{Bytes: m.Media.Thumbnail, Size: size}, nil
 			})
 			press(a, tcell.KeyF2)
 			a.draw()
@@ -166,8 +174,8 @@ func TestLatePreviewCannotSurviveNavigationOrPrivacy(t *testing.T) {
 
 func TestPreviewFailureAndRetry(t *testing.T) {
 	a, s, f := fixture(t, 90, 22)
-	a.previews.source = previewFunc(func(context.Context, model.Message) ([]byte, error) {
-		return nil, errors.New("SENSITIVE_TEST_ERROR")
+	a.previews.source = imageSourceFunc(func(context.Context, model.Message, model.ImageSize) (model.ImageData, error) {
+		return model.ImageData{}, errors.New("SENSITIVE_TEST_ERROR")
 	})
 	press(a, tcell.KeyF2)
 	a.draw()

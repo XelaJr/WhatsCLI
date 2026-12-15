@@ -47,7 +47,11 @@ func (w *writer) attachMedia(m model.Message) error {
 		SELECT seq,?,? FROM wc_messages
 		WHERE jid=? AND mid=? AND kind=? AND ts=? AND mine=? AND (mine=1 OR sender_id=?)
 			AND (expires=0 OR expires>unixepoch())
-		ON CONFLICT(seq) DO NOTHING
+		ON CONFLICT(seq) DO UPDATE SET
+			thumbnail=coalesce(wc_media.thumbnail,excluded.thumbnail),
+			download=coalesce(wc_media.download,excluded.download)
+		WHERE (wc_media.thumbnail IS NULL AND excluded.thumbnail IS NOT NULL)
+			OR (wc_media.download IS NULL AND excluded.download IS NOT NULL)
 	`, m.Media.Thumbnail, m.Media.Download, jid, m.ID, m.Kind, m.Timestamp, m.FromMe, m.SenderID)
 	return err
 }

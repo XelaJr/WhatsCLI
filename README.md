@@ -39,7 +39,7 @@ Si ya tienes el ejecutable, abre una terminal y prueba la demo. En Windows puede
 whatscli --demo
 ```
 
-Abre el chat de Clara y pulsa **F2** para ver la foto y el sticker de ejemplo. Con **F4** puedes ampliarlos y con **Esc** vuelves a la conversación. **F1** muestra los atajos y el estado de los ajustes de pantalla.
+Abre el chat de Clara y pulsa **F2** para ver la foto y el sticker de ejemplo. Pulsa **F4** para abrir la foto y **Esc** para volver al chat. En Kitty puedes pulsar **1** para ver el faro al 100 % y **0** para volver a encuadrarlo. **F1** muestra los atajos y el estado de los ajustes de pantalla.
 
 Para utilizar tu cuenta, abre `whatscli` en una terminal interactiva. En el móvil, entra en **WhatsApp → Dispositivos vinculados → Vincular un dispositivo** y escanea el QR. No lo compartas. Si no cabe, reduce el zoom o amplía la ventana hasta el tamaño que indica la aplicación.
 
@@ -111,7 +111,8 @@ La instalación deja el ejecutable en `~/.local/bin/whatscli`. Si esa carpeta no
 | F1 | Consultar los atajos, los ajustes de pantalla y el identificador de destino |
 | F2 | Mostrar u ocultar las fotos y los stickers del historial |
 | F3 | Activar o desactivar la ocultación automática al perder el foco |
-| F4 o clic en una imagen | Ampliar la vista previa. Usa ← → o la rueda para cambiar y Esc para volver |
+| F4 o clic en una imagen | Abrir el visor. Usa ← → o la rueda para cambiar de imagen y Esc para volver |
+| 1 / 0 en Kitty | Ver al 100 % o ajustar a la ventana. Al 100 %, usa las flechas para moverte por la imagen |
 | Ctrl+C | Cerrar y descartar los borradores |
 
 Al abrir un chat se actualiza el contador local. Las consultas JSON y MCP no lo modifican. Usa `NO_COLOR=1 whatscli` si prefieres los colores de tu terminal.
@@ -122,7 +123,11 @@ Cada perfil empieza con **las imágenes ocultas y la ocultación automática act
 
 **F2** conserva el texto, el pie de foto y tu posición en la conversación. Con las imágenes visibles, WhatsCLI usa la miniatura incluida en cada mensaje. Si falta, puede descargar la imagen de WhatsApp cuando aparece en pantalla y hay conexión. Algunos mensajes antiguos solo tienen texto. Prueba **Ctrl+L** si falla una carga. En `--offline` solo se muestran las miniaturas disponibles localmente.
 
-**F4** amplía una de las imágenes visibles sin descargar nada más. Los stickers WebP animados se muestran con el primer fotograma. Kitty con `TERM=xterm-kitty` y sin multiplexor muestra gráficos nativos. En las demás terminales se usan bloques de color o caracteres en modo monocromo.
+**F4** abre el visor. En **Kitty** con `TERM=xterm-kitty`, color activado y sin multiplexor, WhatsCLI solicita la imagen completa al abrirla si todavía no la tiene. El visor muestra las dimensiones del archivo recibido de WhatsApp, que puede estar comprimido. Si solo hay una miniatura, el visor lo indica. Los stickers WebP animados se muestran con el primer fotograma.
+
+La imagen se ajusta a la ventana sin ampliarse por encima de su tamaño real. Si no cabe entera, pulsa **1** para ver un píxel de la foto por cada píxel de pantalla. Usa las **flechas** o la **rueda** para desplazarte, **Mayús + rueda** para moverte en horizontal y **0** para volver a ver la imagen entera. **RePág** y **AvPág** cambian de imagen en ambas vistas.
+
+En las demás terminales, el visor amplía la vista previa con bloques de color o caracteres en modo monocromo. Abrir esa vista no inicia otra descarga.
 
 **F3** decide si la conversación se oculta al cambiar de ventana o pestaña en las terminales que notifican el foco. Si desactivas esa protección, verás «Visible sin foco». El QR de vinculación siempre se oculta al perder el foco. **Ctrl+P** permite ocultar la pantalla manualmente en cualquier momento y hace falta volver a pulsarlo para recuperarla. Para dejar el ordenador, bloquéalo.
 

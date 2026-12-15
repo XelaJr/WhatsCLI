@@ -72,11 +72,15 @@ func (f *fake) Send(ctx context.Context, q model.SendRequest) (model.Message, er
 	return model.Message{}, f.sendErr
 }
 func (f *fake) MarkRead(_ context.Context, id string) error { f.reads <- id; return nil }
-func (f *fake) Preview(ctx context.Context, m model.Message) ([]byte, error) {
+func (f *fake) LoadImage(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
 	if m.Media == nil {
-		return nil, model.ErrNotFound
+		return model.ImageData{}, model.ErrNotFound
 	}
-	return m.Media.Thumbnail, ctx.Err()
+	if size == model.FullSize {
+		data, err := (demo.Transport{}).DownloadImage(ctx, m.Media.Download)
+		return model.ImageData{Bytes: data, Size: size}, err
+	}
+	return model.ImageData{Bytes: m.Media.Thumbnail}, ctx.Err()
 }
 
 func simulation(t testing.TB, width, height int) tcell.SimulationScreen {

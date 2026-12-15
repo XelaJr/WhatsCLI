@@ -127,7 +127,7 @@ type app struct {
 }
 
 func newApp(screen tcell.Screen, api model.API, opts Options) *app {
-	source, _ := api.(model.Previewer)
+	source, _ := api.(model.ImageSource)
 	return &app{
 		p: newPainter(screen), api: api, opts: opts,
 		previews: previewLoader{source: source},
@@ -197,6 +197,8 @@ func (a *app) run(parent context.Context) error {
 	events := make(chan tcell.Event, 128)
 	a.wg.Go(func() { a.p.screen.ChannelEvents(events, ctx.Done()) })
 	changes := a.api.Subscribe(ctx)
+	ready := make(chan struct{})
+	close(ready)
 	draw := true
 	for {
 		if a.want != 0 && !a.reading {
@@ -207,9 +209,20 @@ func (a *app) run(parent context.Context) error {
 			a.markVisible()
 			draw = false
 		}
+		var morePixels <-chan struct{}
+		// Prefer any queued keystrokes or focus changes over another
+		// burst, especially when the terminal is on a slow connection.
+		if g := a.p.graphics; g != nil && g.upload != nil && len(events) == 0 {
+			morePixels = ready
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-morePixels:
+			if err := a.p.graphics.advance(); err != nil {
+				return err
+			}
+			draw = a.p.graphics.upload == nil
 		case ev, ok := <-events:
 			if !ok {
 				return a.onExit()

@@ -52,11 +52,12 @@ go test -race -shuffle=on -count=3 ./...
 ### Fotos, stickers y foco
 
 1. Ejecuta `whatscli --demo`, abre el chat de Clara y escribe un borrador. Al empezar se ven las etiquetas de foto y sticker.
-2. Pulsa **F2**. Comprueba que aparecen el faro y el corazón. Abre la foto con **F4**, pasa al sticker con **→** y vuelve al borrador con **Esc**. También puedes pulsar directamente sobre el sticker.
-3. En una terminal que notifique el foco, cambia de ventana. Comprueba que se vacía la pantalla y que el chat reaparece al volver. Pulsa **F3** y repite la prueba. Ahora el chat debe quedar visible. **Ctrl+P** debe seguir ocultándolo hasta que vuelvas a pulsarlo.
-4. Abre **F1** y cambia ambos ajustes sin cerrar la ayuda. Al volver al chat con las imágenes ocultas, verifica que se mantienen el texto y el borrador. Cierra la demo y comprueba que al volver a abrirla se restauran los valores iniciales.
+2. Pulsa **F2**. Comprueba que aparecen el faro y el corazón. Abre la foto con **F4**. En Kitty, sin multiplexor y con color, el visor debe indicar **1536 × 1024**. En las terminales de texto debe identificar la vista previa.
+3. En Kitty, reduce la ventana hasta que la foto aparezca ajustada. Pulsa **1**, recorre el faro con las flechas y vuelve al encuadre completo con **0**. Pasa al sticker con **→** y comprueba que se conserva la transparencia. Pulsa **Esc** para recuperar el borrador. También puedes abrir el sticker con un clic.
+4. Con el visor abierto en una terminal que notifique el foco, cambia de ventana. Comprueba que se vacía la pantalla y que el chat reaparece al volver. Pulsa **F3** y repite la prueba. Ahora la imagen debe quedar visible. **Ctrl+P** debe seguir ocultándolo todo hasta que vuelvas a pulsarlo.
+5. Abre **F1** y cambia ambos ajustes sin cerrar la ayuda. Al volver al chat con las imágenes ocultas, verifica que se mantienen el texto y el borrador. Cierra la demo y comprueba que al volver a abrirla se restauran los valores iniciales.
 
-Las pruebas con la base cifrada comprueban la migración de perfiles anteriores, la persistencia de los dos ajustes y la eliminación de las vistas previas al retirar un mensaje o bloquear el chat. Las pruebas de la interfaz simulan descargas tardías, cambios de chat, redimensionado, modo monocromo y retirada de los gráficos de Kitty.
+Las pruebas con la base cifrada comprueban la migración de perfiles anteriores, la persistencia de los dos ajustes y la eliminación de las vistas previas al retirar un mensaje o bloquear el chat. Las pruebas de la interfaz simulan descargas tardías, cambios de chat, redimensionado y modo monocromo. También reconstruyen los píxeles enviados a Kitty, comprueban que moverse al 100 % no reenvía la imagen e interrumpen la transferencia al ocultar la pantalla.
 
 Para medir la escritura con las vistas previas ya cargadas se comparan las mismas pulsaciones en una pantalla simulada de 120 × 40. Esta prueba excluye el tiempo de descarga y decodificación.
 
@@ -67,7 +68,7 @@ go test ./internal/tui -run '^$' -bench '^BenchmarkTyping' -benchmem -count=5
 <details>
 <summary>Origen de las imágenes de prueba</summary>
 
-La [foto](../internal/demo/media/faro.jpg) y el [sticker](../internal/demo/media/corazon.webp) se generaron con la herramienta integrada de generación de imágenes y se guardaron como miniaturas JPEG y WebP. Se usaron estas instrucciones.
+La [foto](../internal/demo/media/faro-completo.jpg) y el [sticker](../internal/demo/media/corazon-completo.webp) se generaron con la herramienta integrada de generación de imágenes. La demo incluye además las miniaturas del [faro](../internal/demo/media/faro.jpg) y del [corazón](../internal/demo/media/corazon.webp) para reproducir la carga en dos pasos sin usar la red. Se usaron estas instrucciones.
 
 > Foto horizontal 3:2 para la demo de un chat. Faro blanco de bandas rojas, grande y nítido en un acantilado verde sobre el mar azul turquesa, sol bajo en un cielo dorado. Fotografía natural de una excursión, composición sencilla que se reconozca en miniatura. Sin personas, texto ni marcas.
 

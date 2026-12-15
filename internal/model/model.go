@@ -87,10 +87,22 @@ type DisplayStore interface {
 	SaveDisplay(context.Context, Display) error
 }
 
-// Previewer is intentionally separate from API and Access. Only the local
+type ImageSize uint8
+
+const (
+	PreviewSize ImageSize = iota // prefer an embedded thumbnail
+	FullSize                     // require the attachment delivered by WhatsApp
+)
+
+type ImageData struct {
+	Bytes []byte    `json:"-"`
+	Size  ImageSize `json:"-"` // actual source, even if a preview required a download
+}
+
+// ImageSource is intentionally separate from API and Access. Only the local
 // terminal can request image bytes, not shared clients or agents.
-type Previewer interface {
-	Preview(context.Context, Message) ([]byte, error)
+type ImageSource interface {
+	LoadImage(context.Context, Message, ImageSize) (ImageData, error)
 }
 
 type Receipt struct {

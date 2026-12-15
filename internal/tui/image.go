@@ -15,9 +15,9 @@ import (
 	"golang.org/x/image/webp"
 )
 
-// Bound both the decoder's working set and the retained preview. Never keep
-// the original or its metadata in the timeline.
-func decodePreview(ctx context.Context, data []byte) *image.RGBA {
+// Check dimensions before allocating the raster. The same limits apply
+// to embedded previews and the attachment opened in the viewer.
+func decodeImage(ctx context.Context, data []byte) image.Image {
 	if len(data) == 0 || len(data) > model.MaxImageBytes || ctx.Err() != nil {
 		return nil
 	}
@@ -40,7 +40,16 @@ func decodePreview(ctx context.Context, data []byte) *image.RGBA {
 	if err != nil || src == nil || ctx.Err() != nil || src.Bounds().Size() != image.Pt(cfg.Width, cfg.Height) {
 		return nil
 	}
-	w, h := fitImage(cfg.Width, cfg.Height, min(192, cfg.Width), min(144, cfg.Height))
+	return src
+}
+
+func decodePreview(ctx context.Context, data []byte) *image.RGBA {
+	src := decodeImage(ctx, data)
+	if src == nil {
+		return nil
+	}
+	size := src.Bounds().Size()
+	w, h := fitImage(size.X, size.Y, min(192, size.X), min(144, size.Y))
 	mini := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.BiLinear.Scale(mini, mini.Bounds(), src, src.Bounds(), draw.Src, nil)
 	return mini
@@ -116,7 +125,7 @@ func (t *imageTile) resize(entry *preview, cols, rows int, mono bool) {
 		return
 	}
 	t.cols, t.rows = w, h
-	if len(entry.png) != 0 {
+	if entry.native != nil {
 		return // native graphics use the dimensions only
 	}
 	t.cells = make([]pixel, w*h)

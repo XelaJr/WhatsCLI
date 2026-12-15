@@ -28,8 +28,9 @@ func TestPreviewProjectionRespectsWrappersAndSize(t *testing.T) {
 	im.JPEGThumbnail = []byte("\xff\xd8\xffembedded")
 	body := &waE2E.Message{ImageMessage: im}
 	original := projected(t, c, incoming(body))
-	if original.Media == nil || !bytes.Equal(original.Media.Thumbnail, im.JPEGThumbnail) || original.Media.Download != nil {
-		t.Fatal("embedded preview should avoid storing download credentials")
+	if original.Media == nil || !bytes.Equal(original.Media.Thumbnail, im.JPEGThumbnail) || len(original.Media.Download) == 0 ||
+		bytes.Contains(original.Media.Download, []byte("DO_NOT_SAVE")) || bytes.Contains(original.Media.Download, im.JPEGThumbnail) {
+		t.Fatal("need separate thumbnail and minimal full-size reference")
 	}
 	wrap := &waE2E.FutureProofMessage{Message: body}
 	for _, private := range []*waE2E.Message{
@@ -66,7 +67,7 @@ func TestPreviewProjectionRespectsWrappersAndSize(t *testing.T) {
 
 func TestLocalPreviewThroughIndex(t *testing.T) {
 	c, st := indexedFixture(t)
-	viewer := c.sink.(model.Previewer)
+	viewer := c.sink.(model.ImageSource)
 	ctx := t.Context()
 	api := c.api.(*syntheticAPI)
 	im := testImage()
@@ -84,14 +85,14 @@ func TestLocalPreviewThroughIndex(t *testing.T) {
 		}
 		return []byte("result"), nil
 	}
-	if data, err := viewer.Preview(ctx, m); err != nil || string(data) != "result" {
+	if data, err := viewer.LoadImage(ctx, m, model.PreviewSize); err != nil || string(data.Bytes) != "result" || data.Size != model.FullSize {
 		t.Fatal("missing downloaded image", err)
 	}
 	api.download = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
 		c.onEvent(&events.DeleteForMe{ChatJID: peer, MessageID: m.ID, Timestamp: evt.Info.Timestamp})
 		return []byte("stale"), nil
 	}
-	if data, err := viewer.Preview(ctx, m); data != nil || !errors.Is(err, model.ErrNotFound) {
+	if data, err := viewer.LoadImage(ctx, m, model.PreviewSize); data.Bytes != nil || !errors.Is(err, model.ErrNotFound) {
 		t.Fatal("preview exposed after deletion", err)
 	}
 	api.download = nil
@@ -103,16 +104,50 @@ func TestLocalPreviewThroughIndex(t *testing.T) {
 	c.onEvent(evt)
 	c.onEvent(&events.Disconnected{})
 	m, _ = st.Message(ctx, peer.String(), evt.Info.ID)
-	if data, err := viewer.Preview(ctx, m); data != nil || !errors.Is(err, model.ErrOffline) {
+	if data, err := viewer.LoadImage(ctx, m, model.PreviewSize); data.Bytes != nil || !errors.Is(err, model.ErrOffline) {
 		t.Fatal("network preview available offline", err)
 	}
 	m, _ = st.Message(ctx, peer.String(), sticker.Info.ID)
-	if data, err := viewer.Preview(ctx, m); err != nil || !bytes.Equal(data, embedded) {
+	if data, err := viewer.LoadImage(ctx, m, model.PreviewSize); err != nil || !bytes.Equal(data.Bytes, embedded) {
 		t.Fatal("local sticker unavailable offline", err)
 	}
 	c.onEvent(&events.LoggedOut{})
-	if data, err := viewer.Preview(ctx, m); data != nil || !errors.Is(err, model.ErrUnlinked) {
+	if data, err := viewer.LoadImage(ctx, m, model.PreviewSize); data.Bytes != nil || !errors.Is(err, model.ErrUnlinked) {
 		t.Fatal("preview exposed after logout", err)
+	}
+}
+
+func TestFullImageOnlyOnDemand(t *testing.T) {
+	c, st := indexedFixture(t)
+	ctx := t.Context()
+	viewer := c.sink.(model.ImageSource)
+	im := testImage()
+	im.JPEGThumbnail = []byte("\xff\xd8\xffsmall")
+	event := incoming(&waE2E.Message{ImageMessage: im})
+	c.onEvent(event)
+	m, err := st.Message(ctx, peer.String(), event.Info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	c.api.(*syntheticAPI).download = func(ctx context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error) {
+		calls++
+		return []byte("complete"), nil
+	}
+	if data, err := viewer.LoadImage(ctx, m, model.PreviewSize); err != nil || data.Size != model.PreviewSize ||
+		!bytes.Equal(data.Bytes, im.JPEGThumbnail) || calls != 0 {
+		t.Fatal("thumbnail requested a network download")
+	}
+	if data, err := viewer.LoadImage(ctx, m, model.FullSize); err != nil || data.Size != model.FullSize ||
+		string(data.Bytes) != "complete" || calls != 1 {
+		t.Fatal("explicit enlargement returned a thumbnail")
+	}
+	c.onEvent(&events.Disconnected{})
+	if data, err := viewer.LoadImage(ctx, m, model.FullSize); !errors.Is(err, model.ErrOffline) || data.Bytes != nil || calls != 1 {
+		t.Fatal("offline enlargement should not make a request or claim full resolution")
+	}
+	if data, err := viewer.LoadImage(ctx, m, model.PreviewSize); err != nil || !bytes.Equal(data.Bytes, im.JPEGThumbnail) {
+		t.Fatal("offline fallback lost the thumbnail")
 	}
 }
 
@@ -136,8 +171,8 @@ func TestStickerDownloadSharesImageValidation(t *testing.T) {
 		}
 		return []byte("WEBP"), nil
 	}
-	viewer := c.sink.(model.Previewer)
-	if data, err := viewer.Preview(t.Context(), m); err != nil || string(data) != "WEBP" {
+	viewer := c.sink.(model.ImageSource)
+	if data, err := viewer.LoadImage(t.Context(), m, model.PreviewSize); err != nil || string(data.Bytes) != "WEBP" {
 		t.Fatal("missing sticker download", err)
 	}
 	sticker.IsLottie = new(true)
@@ -147,7 +182,7 @@ func TestStickerDownloadSharesImageValidation(t *testing.T) {
 	api.download = func(ctx context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error) {
 		return []byte("discard"), errors.New("private error from media server")
 	}
-	if data, err := viewer.Preview(t.Context(), m); data != nil || !errors.Is(err, model.ErrNotFound) {
+	if data, err := viewer.LoadImage(t.Context(), m, model.PreviewSize); data.Bytes != nil || !errors.Is(err, model.ErrNotFound) {
 		t.Fatal("download error must not escape to the UI")
 	}
 }
