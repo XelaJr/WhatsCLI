@@ -52,7 +52,7 @@ go test -race -shuffle=on -count=3 ./...
 ### Fotos, stickers y foco
 
 1. Ejecuta `whatscli --demo`, abre el chat de Clara y escribe un borrador. Al empezar se ven las etiquetas de foto y sticker.
-2. Pulsa **F2**. Comprueba que aparecen el faro y el corazón. Abre la foto con **F4**. En Kitty, sin multiplexor y con color, el visor debe indicar **1536 × 1024**. En las terminales de texto debe identificar la vista previa.
+2. Pulsa **F2**. Con el faro y el corazón visibles, pulsa **F4** y comprueba que se abre primero el corazón, la imagen más reciente. Pulsa **←** para ver el faro. En Kitty, sin multiplexor y con color, la foto debe indicar **1536 × 1024**. En las terminales de texto debe identificarse la vista previa.
 3. En Kitty, reduce la ventana hasta que la foto aparezca ajustada. Pulsa **1**, recorre el faro con las flechas y vuelve al encuadre completo con **0**. Pasa al sticker con **→** y comprueba que se conserva la transparencia. Pulsa **Esc** para recuperar el borrador. También puedes abrir el sticker con un clic.
 4. Con el visor abierto en una terminal que notifique el foco, cambia de ventana. Comprueba que se vacía la pantalla y que el chat reaparece al volver. Pulsa **F3** y repite la prueba. Ahora la imagen debe quedar visible. **Ctrl+P** debe seguir ocultándolo todo hasta que vuelvas a pulsarlo.
 5. Abre **F1** y cambia ambos ajustes sin cerrar la ayuda. Al volver al chat con las imágenes ocultas, verifica que se mantienen el texto y el borrador. Cierra la demo y comprueba que al volver a abrirla se restauran los valores iniciales.

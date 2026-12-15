@@ -94,7 +94,7 @@ func transmittedImage(t testing.TB, raw []byte) image.Image {
 func TestFullImageFitsAndPansWithoutRetransmission(t *testing.T) {
 	a, screen, _, tty := nativeViewer(t)
 	typeText(a, "conservar")
-	press(a, tcell.KeyF4)
+	press(a, tcell.KeyF4, tcell.KeyLeft)
 	a.draw()
 	if job := a.previews.active; job == nil || job.size != model.FullSize || job.message.Kind != "image" {
 		t.Fatal("enlargement did not request the selected photo")
@@ -387,13 +387,16 @@ func TestViewerReusesDownloadedSticker(t *testing.T) {
 	press(a, tcell.KeyF2)
 	a.draw()
 	finishPreviews(t, a)
-	area := a.history.shown[1]
-	if len(a.history.previews[area.id].file) == 0 {
+	sticker := a.history.shown[1].id
+	if len(a.history.previews[sticker].file) == 0 {
 		t.Fatal("sticker bytes were not retained")
 	}
 	tty.Reset()
-	a.event(tcell.NewEventMouse(area.Min.X, area.Min.Y, tcell.Button1, tcell.ModNone))
+	press(a, tcell.KeyF4)
 	a.draw()
+	if a.history.zoom != sticker {
+		t.Fatal("F4 skipped the most recent image")
+	}
 	finishPreviews(t, a)
 	finishTransfer(t, a)
 	if !slices.Equal(requests, []model.ImageSize{model.PreviewSize}) {

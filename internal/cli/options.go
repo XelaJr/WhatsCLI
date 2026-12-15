@@ -178,7 +178,7 @@ Teclado y pantalla
   F1                               Consultar atajos y ajustes de pantalla
   F2                               Mostrar u ocultar fotos y stickers
   F3                               Alternar la ocultación al perder el foco
-  F4 o clic                        Ampliar una imagen visible
+  F4 o clic                        Abrir la última imagen visible o la elegida
   1 / 0 en Kitty                   Ver al 100 % o ajustar a la ventana
   Ctrl+P                           Ocultar la pantalla o volver al chat
 

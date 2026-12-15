@@ -31,39 +31,101 @@ func TestEnlargeImageAndReturnToDraft(t *testing.T) {
 	press(a, tcell.KeyF4)
 	a.draw()
 	view := painted(screen)
-	if h.zoom != photo.id || strings.Contains(view, "conservar") || !strings.Contains(view, "Mira cómo se ve") ||
-		!strings.Contains(view, "1 / 2") || h.zoomTile.cols <= h.previews[photo.id].tile.cols {
-		t.Fatalf("unexpected enlarged photo\n%s", view)
+	if h.zoom != sticker.id || strings.Contains(view, "conservar") || !strings.Contains(view, "[Sticker]") ||
+		!strings.Contains(view, "2 / 2") || h.zoomTile.cols <= h.previews[sticker.id].tile.cols {
+		t.Fatalf("F4 should open the most recent visible image\n%s", view)
 	}
 	a.markVisible()
 	a.event(tcell.NewEventPaste(true))
 	typeText(a, "descartar")
 	a.event(tcell.NewEventPaste(false))
 	typeText(a, "ignorar")
-	press(a, tcell.KeyRight)
+	press(a, tcell.KeyLeft)
 	a.draw()
-	if h.zoom != sticker.id || !strings.Contains(painted(screen), "2 / 2") || a.previews.busy || a.marking != "" {
+	if h.zoom != photo.id || !strings.Contains(painted(screen), "1 / 2") || a.previews.busy || a.marking != "" {
 		t.Fatal("unexpected work while changing images")
 	}
-	press(a, tcell.KeyLeft, tcell.KeyEnter)
+	press(a, tcell.KeyRight, tcell.KeyEnter)
 	a.draw()
 	if h.zoom != "" || h.zoomTile.cells != nil || h.scroll != 1 || a.focus != composer || a.draft().value != "conservar" || len(api.requests) != 0 {
 		t.Fatal("lost reading position or changed the draft")
 	}
-	click := func() { a.event(tcell.NewEventMouse(sticker.Min.X, sticker.Min.Y, tcell.Button1, tcell.ModNone)) }
+	click := func() { a.event(tcell.NewEventMouse(photo.Min.X, photo.Min.Y, tcell.Button1, tcell.ModNone)) }
 	click()
 	a.draw()
-	if h.zoom != sticker.id {
-		t.Fatal("could not enlarge the clicked sticker")
-	}
-	a.event(tcell.NewEventMouse(2, 3, tcell.WheelUp, tcell.ModNone))
 	if h.zoom != photo.id {
+		t.Fatal("click did not open the chosen photo")
+	}
+	a.event(tcell.NewEventMouse(2, 3, tcell.WheelDown, tcell.ModNone))
+	if h.zoom != sticker.id {
 		t.Fatal("wheel did not switch pictures")
 	}
 	click()
 	a.draw()
 	if h.zoom != "" || !strings.Contains(painted(screen), "conservar") {
 		t.Fatal("click did not return to conversation")
+	}
+}
+
+func TestF4UsesOnlyAnActiveImageSelection(t *testing.T) {
+	a, _, _ := fixture(t, 96, 30)
+	press(a, tcell.KeyEnter, tcell.KeyF2)
+	a.draw()
+	finishPreviews(t, a)
+	h := &a.history
+	photo, sticker := h.shown[0].id, h.shown[1].id
+	// The last message is text. Select the earlier photo for a reply.
+	press(a, tcell.KeyCtrlR, tcell.KeyUp, tcell.KeyUp)
+	a.draw()
+	press(a, tcell.KeyF4)
+	if h.zoom != photo || h.reply != photo {
+		t.Fatal("F4 ignored the selected photo")
+	}
+	press(a, tcell.KeyEsc, tcell.KeyTab)
+	a.draw()
+	press(a, tcell.KeyF4)
+	if h.zoom != sticker {
+		t.Fatal("an inactive reply selection overrode the latest visible image")
+	}
+}
+
+func TestF4OpensLastOfSeveralPhotos(t *testing.T) {
+	a, _, _ := fixture(t, 96, 42)
+	press(a, tcell.KeyEnter, tcell.KeyF2)
+	h := &a.history
+	photo := h.items[len(h.items)-3]
+	older := photo
+	older.ID, older.Text = "older", "[Foto] Anterior"
+	// Same-second photos retain the order in which the user sees them.
+	h.set(model.Messages{Items: []model.Message{older, photo}})
+	a.draw()
+	finishPreviews(t, a)
+	press(a, tcell.KeyF4)
+	if len(h.shown) != 2 || h.zoom != photo.ID {
+		t.Fatal("F4 did not open the last photo")
+	}
+}
+
+func TestF4FollowsTheVisibleHistory(t *testing.T) {
+	a, _, _ := fixture(t, 96, 26)
+	press(a, tcell.KeyEnter, tcell.KeyF2)
+	a.draw()
+	finishPreviews(t, a)
+	h := &a.history
+	photo, sticker := h.shown[0], h.shown[1]
+	// Scroll just past the sticker. It is still cached below the viewport.
+	a.scroll(a.layout.bodyRows + 2 - sticker.Min.Y)
+	a.draw()
+	press(a, tcell.KeyF4)
+	if h.zoom != photo.id || h.previews[sticker.id] == nil {
+		t.Fatal("a newer image outside the viewport took precedence")
+	}
+	press(a, tcell.KeyEsc)
+	a.newest()
+	a.draw()
+	press(a, tcell.KeyF4)
+	if h.zoom != sticker.id {
+		t.Fatal("F4 did not follow the return to the bottom of the chat")
 	}
 }
 
@@ -123,7 +185,7 @@ func TestEnlargedPhotoWithPrivacyDisabled(t *testing.T) {
 	press(a, tcell.KeyEnter, tcell.KeyF2)
 	a.draw()
 	finishPreviews(t, a)
-	press(a, tcell.KeyF4, tcell.KeyF3)
+	press(a, tcell.KeyF4, tcell.KeyLeft, tcell.KeyF3)
 	id := a.history.zoom
 	a.event(tcell.NewEventFocus(false))
 	press(a, tcell.KeyRight, tcell.KeyEsc)

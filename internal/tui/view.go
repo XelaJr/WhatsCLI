@@ -453,14 +453,11 @@ func (a *app) drawHelp() {
 	width := min(66, p.width-2)
 	keyWidth := 14
 	privacy := "Ocultar al perder el foco"
-	enlarge, how := "F4 o clic", "Ampliar la vista en texto · ← → para cambiar"
-	if p.graphics != nil {
-		how = "Abrir la imagen completa · ← → para cambiar"
-	}
+	enlarge := "Ampliar la última imagen visible · ← → para cambiar"
 	if width < 44 {
 		keyWidth = 3
 		privacy = "Ocultar sin foco"
-		enlarge, how = "F4", "Ampliar · ← → para cambiar"
+		enlarge = "Ampliar la última imagen"
 	}
 	add := func(key, action string) {
 		indent := 0
@@ -487,7 +484,10 @@ func (a *app) drawHelp() {
 		add("F3", privacy+" · Sí")
 	}
 	if a.previews.source != nil {
-		add(enlarge, how)
+		add("F4", enlarge)
+		if width >= 44 {
+			add("Clic", "Abrir una foto o un sticker en concreto")
+		}
 		if p.graphics != nil {
 			add("1", "Ver al 100 % · Mover con las flechas")
 			add("0", "Ajustar a la ventana")

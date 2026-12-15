@@ -88,24 +88,23 @@ func (h *timeline) zoomTo(id string) {
 	}
 }
 
-func (h *timeline) enlarge() {
-	// Prefer a selected reply, then the latest photo, then the latest sticker.
-	var last string
-	for i := len(h.shown) - 1; i >= 0; i-- {
-		id := h.shown[i].id
-		p := h.previews[id]
-		if p == nil || p.image == nil {
-			continue
-		}
-		if id == h.reply {
-			h.zoomTo(id)
-			return
-		}
-		if last == "" || h.previews[last].message.Kind == "sticker" && p.message.Kind == "image" {
-			last = id
+func (a *app) enlarge() {
+	h := &a.history
+	if len(h.shown) == 0 {
+		return
+	}
+	// Visible previews are in chat order, independent of type and load
+	// order. Only an active selection overrides the most recent one.
+	id := h.shown[len(h.shown)-1].id
+	if a.focus == selectReply {
+		for _, area := range h.shown {
+			if area.id == h.reply {
+				id = h.reply
+				break
+			}
 		}
 	}
-	h.zoomTo(last)
+	h.zoomTo(id)
 }
 
 func (h *timeline) stepImage(step int) {

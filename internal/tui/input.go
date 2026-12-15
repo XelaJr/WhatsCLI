@@ -146,7 +146,7 @@ func (a *app) key(ev *tcell.EventKey) bool {
 	switch k {
 	case tcell.KeyF4:
 		if a.display.ShowMedia && a.layout.mainWidth > 0 {
-			a.history.enlarge()
+			a.enlarge()
 		}
 	case tcell.KeyCtrlK:
 		if a.focus == findText || a.focus == selectReply {
