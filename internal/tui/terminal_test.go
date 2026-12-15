@@ -13,6 +13,7 @@ import (
 )
 
 func TestGraphicsUsesTheHostNotTheShell(t *testing.T) {
+	t.Setenv("KONSOLE_VERSION", "")
 	for _, test := range []struct {
 		term, program, tmux, force string
 		want                       imageProtocol
@@ -38,6 +39,21 @@ func TestGraphicsUsesTheHostNotTheShell(t *testing.T) {
 		if got := terminalProtocol(); got != test.want {
 			t.Errorf("%+v got %d", test, got)
 		}
+	}
+}
+
+func TestKonsoleUsesLosslessInlineImages(t *testing.T) {
+	for _, k := range []string{"WHATSCLI_GRAPHICS", "TMUX", "STY", "TERM_PROGRAM"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("KONSOLE_VERSION", "230400")
+	if terminalProtocol() != itermProtocol {
+		t.Fatal("expected inline PNGs in Konsole")
+	}
+	t.Setenv("KONSOLE_VERSION", "220800")
+	if terminalProtocol() != autoProtocol {
+		t.Fatal("an older version should use advertised capabilities")
 	}
 }
 

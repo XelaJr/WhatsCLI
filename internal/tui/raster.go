@@ -90,6 +90,11 @@ func (g *terminalGraphics) removeRaster(reset bool) {
 			erase = append(erase, g.eraseBG...)
 		}
 		r := old.cells()
+		if g.protocol == itermProtocol && konsolePNG() {
+			// Konsole clears its placement through the inclusive right
+			// column. Restore that extra blank cell's background too.
+			r.Max.X++
+		}
 		for y := r.Min.Y; y < r.Max.Y; y++ {
 			erase = fmt.Appendf(erase, "\x1b[%d;%dH\x1b[%dX", y+1, r.Min.X+1, r.Dx())
 		}
@@ -205,6 +210,10 @@ func (job *rasterJob) encode(protocol imageProtocol) {
 		switch protocol {
 		case sixelProtocol:
 			enc := sixel.NewEncoder(&out)
+			// The raster already contains the composited background. Leave
+			// unused bits in the last six-pixel row transparent so a terminal
+			// rounding up to a full cell cannot cover the next message.
+			enc.Transparent = true
 			enc.Dither = true
 			if enc.Encode(band) != nil {
 				return

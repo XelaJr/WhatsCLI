@@ -50,7 +50,7 @@ def run(base, graphics="text"):
     if not pid:
         try:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 110, 0, 0))
-            for key in ("NO_COLOR", "TERM_PROGRAM", "TMUX", "STY", "WT_SESSION", "DISPLAY"):
+            for key in ("NO_COLOR", "TERM_PROGRAM", "KONSOLE_VERSION", "TMUX", "STY", "WT_SESSION", "DISPLAY"):
                 os.environ.pop(key, None)
             os.environ.update(TERM="xterm-256color", COLORTERM="truecolor", LC_ALL="C.UTF-8",
                               WHATSCLI_GRAPHICS="text" if graphics == "text" else "auto")
@@ -71,7 +71,7 @@ def run(base, graphics="text"):
                 os.write(fd, b"\x1b]1337;ReportCellSize=17.50;8.00;2.0\x1b\\")
                 marker = b"\x1b]1337;File=inline=1;"
             else:
-                marker = b'\x1bP0;0;8q"1;1;'
+                marker = b'\x1bP0;1;8q"1;1;'
             os.write(fd, b"\x1b[6;20;10t\x1b[4;720;1100t\x1b[?61;4;6;7;22c")
             expect(fd, marker)
             os.write(fd, b"\x1bOS")

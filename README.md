@@ -141,6 +141,7 @@ Las versiones anteriores solo guardaban la etiqueta y el pie de foto. Con **F2**
 | PowerShell o CMD en [Windows Terminal con Sixel](https://devblogs.microsoft.com/commandline/windows-terminal-preview-1-22-release/) | Fotos dentro del chat. **1** abre la vista al 100 % en una ventana de WhatsCLI para respetar los píxeles físicos incluso con escalado de Windows. **V** abre la foto ajustada y a todo color. |
 | [iTerm2 en macOS](https://iterm2.com/documentation-images.html) | Fotos dentro del chat. WhatsCLI consulta la escala de la pantalla Retina. **V** abre también el visor de escritorio. |
 | Kitty, Ghostty y WezTerm | Fotos y ampliación dentro de la terminal con el protocolo gráfico de Kitty. |
+| Konsole 23.04 o posterior | Imágenes PNG a todo color en el chat y en el visor. |
 | Otras terminales que anuncian Sixel | Fotos dentro del chat. Sixel usa una paleta limitada. En un escritorio local, **V** permite ver todos los colores. |
 | Consola clásica de Windows, Terminal de macOS u otra terminal sin gráficos | Miniaturas con caracteres. **F4** abre el archivo completo en una ventana de WhatsCLI en Windows, macOS y Linux con X11 o XWayland. |
 | Sin entorno gráfico local o con SSH | Se aprovechan los gráficos de la terminal si están disponibles. Si solo admite texto, **1** permite explorar el detalle del archivo con bloques o caracteres. |

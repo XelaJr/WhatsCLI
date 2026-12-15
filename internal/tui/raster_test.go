@@ -50,6 +50,7 @@ func decodeBand(t *testing.T, data []byte, protocol imageProtocol) image.Image {
 }
 
 func TestRasterCommandsMatchSourcePixels(t *testing.T) {
+	t.Setenv("KONSOLE_VERSION", "")
 	for _, protocol := range []imageProtocol{sixelProtocol, itermProtocol} {
 		src := testPattern(600, 400)
 		var out bytes.Buffer
@@ -96,6 +97,17 @@ func TestRasterCommandsMatchSourcePixels(t *testing.T) {
 		if n := bytes.Count(out.Bytes(), []byte("\x1b[44X")); n != 16 {
 			t.Fatalf("erased %d of 16 rows", n)
 		}
+	}
+}
+
+func TestKonsoleRestoresBackgroundToRightOfPlacement(t *testing.T) {
+	t.Setenv("KONSOLE_VERSION", "260803")
+	var out bytes.Buffer
+	g := terminalGraphics{out: &out, protocol: itermProtocol}
+	g.last = []placement{{id: paintedRaster, x: 2, y: 1, cols: 5, rows: 1}}
+	g.removeHidden(false)
+	if !bytes.Contains(out.Bytes(), []byte("\x1b[2;3H\x1b[6X")) {
+		t.Fatal("stale background remains in the next column")
 	}
 }
 

@@ -52,7 +52,17 @@ func terminalProtocol() imageProtocol {
 	case "WezTerm", "ghostty":
 		return kittyProtocol
 	}
+	if konsolePNG() {
+		// Prefer a lossless image with an exact height. Konsole rounds
+		// Sixel heights to six-pixel bands, erasing the following line.
+		return itermProtocol
+	}
 	return autoProtocol
+}
+
+func konsolePNG() bool {
+	version, _ := strconv.Atoi(os.Getenv("KONSOLE_VERSION"))
+	return version >= 230400 // inline PNG and ReportCellSize
 }
 
 type terminalReport struct {

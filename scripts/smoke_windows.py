@@ -103,9 +103,9 @@ class Terminal:
             try:
                 data = self.chunks.get(timeout=max(0, until - time.monotonic()))
             except queue.Empty:
-                states = [s for s in ("Texto", "Detalle", "Ajustada", "Ampliar", "Volver", "Cargando")
+                states = [s for s in ("Texto", "Detalle", "xeles", "Mover", "Ajust", "Ampliar", "Volver", "Cargando")
                           if s.encode() in text]
-                raise TimeoutError(f"ConPTY did not display {marker!r}, saw {states}") from None
+                raise TimeoutError(f"ConPTY did not display {marker!r}, saw {states} in {len(text)} bytes") from None
             if data is None:
                 raise RuntimeError(f"Process exited before displaying {marker!r}")
             self.pending = self.pending[-65536:] + data
@@ -241,7 +241,7 @@ def shell_photos(modern=None):
     mode = "auto" if modern else "text"
     os.environ.update(WHATSCLI_GRAPHICS=mode, WHATSCLI_TEST_EXE=str(BINARY),
                       SSH_TTY="conpty-smoke", WT_SESSION="test")
-    for key in ("NO_COLOR", "TERM", "TERM_PROGRAM", "TMUX", "STY"):
+    for key in ("NO_COLOR", "TERM", "TERM_PROGRAM", "KONSOLE_VERSION", "TMUX", "STY"):
         os.environ.pop(key, None)
     system = Path(os.environ["SystemRoot"]) / "System32"
     shells = [
@@ -260,9 +260,9 @@ def shell_photos(modern=None):
             if modern and not term.sixel.wait(10):
                 raise TimeoutError("No inline Sixel image reached the frontend")
             term.send("\x1bOS")
-            term.expect("Ajustada" if modern else "1263")
+            term.expect("Ajustada" if modern else "Texto")
             term.send("1")
-            term.expect("Mover")
+            term.expect("Mover" if modern else "xeles")
             term.send("\x10")
             term.expect("volver")
             term.send("\x03")
@@ -273,7 +273,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="wc-") as directory:
         os.environ["WHATSCLI_HOME"] = os.environ["TMP"] = os.environ["TEMP"] = directory
         run(directory)
-        shell_photos()
         if len(sys.argv) > 2:
             shell_photos(c.WinDLL(str(Path(sys.argv[2]).resolve()), use_last_error=True))
+        shell_photos()
     print("OK - CMD, PowerShell, ConPTY, paste, full photos, zoom, privacy, send, hidden input and Ctrl+C")

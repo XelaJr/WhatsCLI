@@ -549,6 +549,11 @@ func (a *app) scrollHint(x, y, width int, style styleID) {
 		left = p.put(left, y, 18, " F2 Ocultar fotos ", p.accent) + 1
 	}
 	if len(a.history.shown) != 0 && left+12 <= right {
+		const windowHint = " F4 Ampliar en ventana "
+		if p.graphics == nil && a.openPhoto != nil && left+len(windowHint) <= right {
+			p.put(left, y, len(windowHint), windowHint, p.accent)
+			return
+		}
 		p.put(left, y, 12, " F4 Ampliar ", p.accent)
 	}
 }

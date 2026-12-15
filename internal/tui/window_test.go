@@ -30,6 +30,9 @@ func TestLocalWindowTracksAttachmentWhileTerminalIsUnfocused(t *testing.T) {
 			if a.window != nil {
 				t.Fatal("F2 opened a window without F4")
 			}
+			if !strings.Contains(painted(screen), "F4 Ampliar en ventana") {
+				t.Fatal("the terminal did not explain how to open the full image")
+			}
 			press(a, tcell.KeyF4, tcell.KeyLeft)
 			a.draw()
 			finishPreviews(t, a)
