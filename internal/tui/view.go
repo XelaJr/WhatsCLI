@@ -58,6 +58,7 @@ func (a *app) draw() {
 	p.show(a.sync)
 	a.sync = false
 	a.loadVisiblePreview()
+	a.scheduleRecovery()
 }
 
 func (a *app) drawClient(now time.Time) {
@@ -485,6 +486,9 @@ func (a *app) drawHelp() {
 	}
 	if a.previews.source != nil {
 		add("F4", enlarge)
+		if _, ok := a.api.(model.MediaRecovery); ok && !a.opts.ReadOnly && !a.status.Demo {
+			add("", "Con F2 activo, se consulta a tu móvil si faltan los datos de una foto o sticker en pantalla.")
+		}
 		if width >= 44 {
 			add("Clic", "Abrir una foto o un sticker en concreto")
 		}
@@ -511,7 +515,7 @@ func (a *app) drawHelp() {
 	}
 	add("Esc", "Cancelar la acción o volver a la lista")
 	add("Ctrl+P", "Ocultar o mostrar la pantalla")
-	add("Ctrl+L", "Actualizar los datos y redibujar")
+	add("Ctrl+L", "Actualizar y reintentar las imágenes visibles")
 	if a.opts.ReadOnly {
 		add("Ctrl+C", "Salir")
 		add("", "Solo lectura. Se conservan los contadores de mensajes.")

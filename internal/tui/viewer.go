@@ -126,7 +126,7 @@ func (a *app) drawZoom(now time.Time) bool {
 	index := 0
 	for _, area := range h.shown {
 		e := h.previews[area.id]
-		if e == nil || e.image == nil || (e.message.ExpiresAt != 0 && e.message.ExpiresAt <= now.Unix()) {
+		if !e.ready() || (e.message.ExpiresAt != 0 && e.message.ExpiresAt <= now.Unix()) {
 			delete(h.previews, area.id)
 			continue
 		}

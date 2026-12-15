@@ -124,7 +124,13 @@ Al abrir un chat se actualiza el contador local. Las consultas JSON y MCP no lo 
 
 Cada perfil empieza con **las imágenes ocultas y la ocultación automática activada**. Puedes cambiar ambos ajustes también desde la ayuda de F1. La ventana principal los recuerda en el perfil cifrado. La demo descarta los cambios al salir.
 
-**F2** conserva el texto, el pie de foto y tu posición en la conversación. Con las imágenes visibles, WhatsCLI usa la miniatura incluida en cada mensaje. Si falta, puede descargar la imagen de WhatsApp cuando aparece en pantalla y hay conexión. Algunos mensajes antiguos solo tienen texto. Prueba **Ctrl+L** si falla una carga. En `--offline` solo se muestran las miniaturas disponibles localmente.
+**F2** muestra u oculta las imágenes y conserva tu posición en la conversación. Al desplazarte, las fotos y los stickers se cargan automáticamente cuando entran en pantalla. WhatsCLI muestra primero la miniatura del mensaje. Si falta o está dañada, puede descargar el archivo de WhatsApp para generar la vista previa.
+
+En **Kitty**, si la miniatura es demasiado pequeña para el espacio que ocupa, WhatsCLI descarga el archivo y mejora la imagen en el chat sin que pulses ninguna tecla. Esto consume datos. Si la imagen sale de pantalla, se cancela la carga pendiente. Si falla la descarga, se conserva la miniatura y se vuelve a intentar cuando la imagen reaparece. También puedes pulsar **Ctrl+L**. En `--offline` solo se muestran las miniaturas locales.
+
+Las versiones anteriores solo guardaban la etiqueta y el pie de foto. Con **F2** activado, si faltan tanto la miniatura como los datos de descarga, deja el mensaje a la vista un momento. WhatsCLI consulta automáticamente a tu **propio móvil** por esos mensajes concretos. Tus contactos no reciben nada. Se necesita conexión y la ventana debe estar activa. Si el móvil devuelve los datos, se guardan en el perfil cifrado y la imagen se carga en el chat.
+
+**Consultando móvil…** indica que la búsqueda está en curso. **Sin copia** significa que el móvil no devolvió datos utilizables. **Móvil sin respuesta** indica que no se pudo completar la consulta. Comprueba la conexión del móvil y pulsa **Ctrl+L** para reintentar sin esperar. La recuperación depende de lo que WhatsApp y tu teléfono aún conserven.
 
 **F4** abre la foto o el sticker más reciente que ves en pantalla. Si estás eligiendo una imagen para responder con **Ctrl+R**, abre la seleccionada. En **Kitty** con `TERM=xterm-kitty`, color activado y sin multiplexor, WhatsCLI solicita la imagen completa al abrirla si todavía no la tiene. El visor muestra las dimensiones del archivo recibido de WhatsApp, que puede estar comprimido. Si solo hay una miniatura, el visor lo indica. Los stickers WebP animados se muestran con el primer fotograma.
 

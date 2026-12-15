@@ -19,7 +19,9 @@ func finishPreviews(t testing.TB, a *app) {
 	// longer than the ordinary event timeout on slower runners.
 	deadline := time.After(15 * time.Second)
 	for n := 0; a.previews.busy; n++ {
-		if n > len(a.history.items) {
+		// At most a thumbnail and an improvement per message, plus a
+		// previously cancelled job that can still be unwinding.
+		if n > 2*len(a.history.items) {
 			t.Fatal("repeated preview work")
 		}
 		select {
@@ -121,6 +123,120 @@ type imageSourceFunc func(context.Context, model.Message, model.ImageSize) (mode
 
 func (fn imageSourceFunc) LoadImage(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
 	return fn(ctx, m, size)
+}
+
+func TestTextOnlyMediaBecomesAvailableDuringSync(t *testing.T) {
+	a, screen, _ := fixture(t, 78, 30)
+	h := &a.history
+	ready := slices.Clone(h.items[len(h.items)-3 : len(h.items)-1])
+	legacy := slices.Clone(ready)
+	for i := range legacy {
+		legacy[i].Media, legacy[i].MediaMissing = nil, true
+	}
+	h.set(model.Messages{Items: legacy})
+	a.draw()
+	rows := len(h.rows)
+	press(a, tcell.KeyF2)
+	a.draw()
+	if view := painted(screen); a.previews.done != nil || len(h.rows) != rows ||
+		strings.Count(view, "Solo texto") != 2 || strings.Contains(view, "Vista no disponible") {
+		t.Fatalf("text-only history should not start a load or reserve extra rows\n%s", view)
+	}
+	// A repeated history event only changes the local availability flag.
+	// No keypress, reconnect or change to the caption is required.
+	for i := range legacy {
+		ready[i].Media = nil
+	}
+	thumb := demoSticker(t)
+	a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+		return model.ImageData{Bytes: thumb, Size: model.PreviewSize}, ctx.Err()
+	})
+	a.apply(snapshot{status: a.status, fields: messages, query: a.messageQuery(), page: model.Messages{Items: ready}})
+	a.draw()
+	finishPreviews(t, a)
+	if view := painted(screen); len(h.shown) != 2 || strings.Contains(view, "Solo texto") {
+		t.Fatalf("a resync should load both visible images automatically\n%s", view)
+	}
+}
+
+func TestPreviewsLoadOnScrollAndRetryOnlyOnReturn(t *testing.T) {
+	a, screen, api := fixture(t, 78, 18)
+	h := &a.history
+	page := slices.Clone(h.items)
+	recent := page[len(page)-2].ID
+	older := page[0].ID
+	// Keep just the newest sticker and the older photo, far apart.
+	page = slices.Delete(page, len(page)-3, len(page)-2)
+	h.set(model.Messages{Items: page})
+	var calls []string
+	a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+		calls = append(calls, m.ID)
+		if m.ID == older && len(calls) == 2 {
+			return model.ImageData{}, model.ErrNotFound
+		}
+		return api.LoadImage(ctx, m, size)
+	})
+	press(a, tcell.KeyEnter, tcell.KeyF2)
+	a.draw()
+	finishPreviews(t, a)
+	if !slices.Equal(calls, []string{recent}) || len(h.shown) != 1 {
+		t.Fatal("loaded an offscreen attachment", calls)
+	}
+	top := func() {
+		t.Helper()
+		for i := 0; i < len(page) && h.scroll < len(h.rows)-a.layout.bodyRows; i++ {
+			press(a, tcell.KeyPgUp)
+			a.draw()
+			finishPreviews(t, a)
+		}
+	}
+	top()
+	if !slices.Equal(calls, []string{recent, older}) || !strings.Contains(painted(screen), "No se pudo descargar") {
+		t.Fatal("photo was not loaded on entering the viewport", calls)
+	}
+	for range 3 {
+		a.draw()
+		finishPreviews(t, a)
+	}
+	a.newest()
+	a.draw()
+	finishPreviews(t, a)
+	if len(calls) != 2 || len(h.shown) != 1 || h.shown[0].id != recent {
+		t.Fatal("redraw retried a failure or refetched the cached sticker", calls)
+	}
+	top()
+	if !slices.Equal(calls, []string{recent, older, older}) || len(h.shown) != 1 || h.shown[0].id != older {
+		t.Fatal("failed photo did not recover when scrolled back into view", calls)
+	}
+}
+
+func TestBrokenThumbnailFallsBackOnce(t *testing.T) {
+	for _, downloaded := range []bool{false, true} {
+		a, _, _ := fixture(t, 80, 24)
+		m := a.history.items[len(a.history.items)-2]
+		a.history.set(model.Messages{Items: []model.Message{m}})
+		var requests []model.ImageSize
+		a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+			requests = append(requests, size)
+			if size == model.FullSize {
+				return model.ImageData{Bytes: m.Media.Thumbnail, Size: size}, nil
+			}
+			if downloaded {
+				size = model.FullSize
+			}
+			return model.ImageData{Bytes: []byte("\xff\xd8\xfftruncated"), Size: size, CanDownload: !downloaded}, nil
+		})
+		press(a, tcell.KeyF2)
+		a.draw()
+		finishPreviews(t, a)
+		if downloaded {
+			if len(requests) != 1 || len(a.history.shown) != 0 {
+				t.Fatal("repeated the same broken download")
+			}
+		} else if !slices.Equal(requests, []model.ImageSize{model.PreviewSize, model.FullSize}) || len(a.history.shown) != 1 {
+			t.Fatal("could not display the attachment after a corrupt embedded preview")
+		}
+	}
 }
 
 func TestLatePreviewCannotSurviveNavigationOrPrivacy(t *testing.T) {
@@ -234,6 +350,8 @@ func TestNoMediaWorkInCompactListOrBehindHelp(t *testing.T) {
 func TestNativeMediaFollowsFrameLifecycle(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	a, _, _ := fixture(t, 110, 36)
+	// Offline, each embedded preview is transmitted exactly once.
+	a.status.Online, a.status.Synced = false, false
 	var out bytes.Buffer
 	a.p.graphics = &kittyGraphics{out: &out}
 	press(a, tcell.KeyF2)

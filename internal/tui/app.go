@@ -97,6 +97,7 @@ type app struct {
 	saveDisplay                 chan model.Display
 	saveFailed                  chan model.Display
 	previews                    previewLoader
+	recovery                    mediaRecovery
 	opts                        Options
 	p                           *painter
 	api                         model.API
@@ -271,6 +272,14 @@ func (a *app) run(parent context.Context) error {
 		case result := <-a.previews.done:
 			a.previewReady(result)
 			draw = true
+		case <-a.recovery.after:
+			a.startRecovery()
+			draw = true
+		case err := <-a.recovery.done:
+			a.finishRecovery(err)
+			// A successful lookup refreshes the page before changing the
+			// label. Only report missing copies after reading the new rows.
+			draw = err != nil
 		case failed := <-a.saveFailed:
 			if failed == a.display {
 				a.notify("No se pudo guardar el ajuste. Solo se aplica a esta ventana.")

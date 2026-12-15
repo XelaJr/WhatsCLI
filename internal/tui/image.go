@@ -44,14 +44,25 @@ func decodeImage(ctx context.Context, data []byte) image.Image {
 }
 
 func decodePreview(ctx context.Context, data []byte) *image.RGBA {
+	return decodeThumbnail(ctx, data, image.Pt(192, 144))
+}
+
+func decodeThumbnail(ctx context.Context, data []byte, limit image.Point) *image.RGBA {
 	src := decodeImage(ctx, data)
 	if src == nil {
 		return nil
 	}
 	size := src.Bounds().Size()
-	w, h := fitImage(size.X, size.Y, min(192, size.X), min(144, size.Y))
+	w, h := fitImage(size.X, size.Y, min(limit.X, size.X), min(limit.Y, size.Y))
 	mini := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.BiLinear.Scale(mini, mini.Bounds(), src, src.Bounds(), draw.Src, nil)
+	if size == mini.Rect.Size() {
+		draw.Draw(mini, mini.Bounds(), src, src.Bounds().Min, draw.Src)
+	} else {
+		draw.CatmullRom.Scale(mini, mini.Bounds(), src, src.Bounds(), draw.Src, nil)
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	return mini
 }
 
@@ -125,9 +136,6 @@ func (t *imageTile) resize(entry *preview, cols, rows int, mono bool) {
 		return
 	}
 	t.cols, t.rows = w, h
-	if entry.native != nil {
-		return // native graphics use the dimensions only
-	}
 	t.cells = make([]pixel, w*h)
 	dst := image.NewRGBA(image.Rect(0, 0, w, h*2))
 	draw.BiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)

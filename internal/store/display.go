@@ -29,7 +29,8 @@ func (s *Store) SaveDisplay(ctx context.Context, d model.Display) error {
 // replay or to a tombstone. A subsequent sync can fill in a missing preview
 // for a message that was indexed before previews were supported.
 func (w *writer) attachMedia(m model.Message) error {
-	if m.Kind != "image" && m.Kind != "sticker" {
+	if (m.Kind != "image" && m.Kind != "sticker") ||
+		(len(m.Media.Thumbnail) == 0 && len(m.Media.Download) == 0) {
 		return nil
 	}
 	jid, err := w.resolve(m.ChatID)
@@ -71,4 +72,29 @@ func (s *Store) Media(ctx context.Context, m model.Message) (model.Media, error)
 		return model.Media{}, model.ErrNotFound
 	}
 	return data, err
+}
+
+// RestoreMedia can only fill an absent attachment on a still-visible
+// original. A delayed phone reply must never insert a message, undo a
+// deletion, overwrite newer metadata or change the chat's unread count.
+func (s *Store) RestoreMedia(ctx context.Context, items []model.Message) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		for _, m := range items {
+			if !m.MissingImage() || m.Media == nil || (len(m.Media.Thumbnail) == 0 && len(m.Media.Download) == 0) {
+				continue
+			}
+			_, err := tx.ExecContext(ctx, `
+				INSERT INTO wc_media(seq,thumbnail,download)
+				SELECT m.seq,?,? FROM wc_messages m JOIN wc_chats c ON c.jid=m.jid
+				WHERE m.jid=? AND m.mid=? AND m.kind=? AND m.ts=? AND m.mine=? AND m.sender_id=?
+					AND m.edited_at=0 AND m.expires=? AND (m.expires=0 OR m.expires>unixepoch())
+					AND c.locked=0 AND c.visible=1
+				ON CONFLICT(seq) DO NOTHING
+			`, m.Media.Thumbnail, m.Media.Download, m.ChatID, m.ID, m.Kind, m.Timestamp, m.FromMe, m.SenderID, m.ExpiresAt)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

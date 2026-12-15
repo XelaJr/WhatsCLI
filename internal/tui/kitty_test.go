@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"slices"
 	"strings"
@@ -41,12 +42,224 @@ func nativeViewer(t testing.TB) (*app, tcell.SimulationScreen, *fake, *testTTY) 
 func finishTransfer(t testing.TB, a *app) {
 	t.Helper()
 	g := a.p.graphics
-	for g.upload != nil {
-		if err := g.advance(); err != nil {
-			t.Fatal(err)
+	for {
+		for g.upload != nil {
+			if err := g.advance(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.draw()
+		if g.upload == nil {
+			return
 		}
 	}
+}
+
+// A very small thumbnail and a portrait with detail absent from that
+// thumbnail. A larger copy of the same pixels would fail the color check.
+func tinyPortrait(t testing.TB) (*app, *testTTY, model.Message) {
+	t.Helper()
+	a, _, _ := fixture(t, 203, 45)
+	tty := &testTTY{window: tcell.WindowSize{Width: 203, Height: 45, PixelWidth: 1827, PixelHeight: 900}}
+	a.p.graphics = &kittyGraphics{out: tty}
+	thumb := image.NewRGBA(image.Rect(0, 0, 24, 36))
+	draw.Draw(thumb, thumb.Bounds(), image.Black, image.Point{}, draw.Src)
+	full := image.NewRGBA(image.Rect(0, 0, 480, 720))
+	draw.Draw(full, full.Bounds(), image.Black, image.Point{}, draw.Src)
+	draw.Draw(full, image.Rect(240, 0, 480, 720), image.White, image.Point{}, draw.Src)
+	m := a.history.items[len(a.history.items)-3]
+	m.Media = &model.Media{
+		Thumbnail: encodeTerminalImage(t.Context(), thumb).data,
+		Download:  encodeTerminalImage(t.Context(), full).data,
+	}
+	a.history.set(model.Messages{Items: []model.Message{m}})
+	press(a, tcell.KeyEnter, tcell.KeyF2)
+	return a, tty, m
+}
+
+func TestKittySharpensVisiblePhotoAndReusesFile(t *testing.T) {
+	for _, enlarge := range []string{"before", "during", "after"} {
+		t.Run(enlarge, func(t *testing.T) {
+			a, tty, m := tinyPortrait(t)
+			if enlarge == "before" {
+				a.status.Synced = false // local thumbnail is available before the network
+			}
+			var calls []model.ImageSize
+			a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+				calls = append(calls, size)
+				if size == model.PreviewSize {
+					return model.ImageData{Bytes: m.Media.Thumbnail, CanDownload: true}, nil
+				}
+				return model.ImageData{Bytes: m.Media.Download, Size: size}, nil
+			})
+			a.draw()
+			a.previewReady(take(t, a.previews.done))
+			a.draw()
+			h := &a.history
+			if len(h.shown) != 1 || transmittedImage(t, tty.Bytes()).Bounds().Size() != image.Pt(24, 36) {
+				t.Fatal("expected the embedded thumbnail first")
+			}
+			area := h.shown[0]
+			upgrading := a.previews.active != nil && a.previews.active.upgrade
+			if area.Size() != image.Pt(18, 12) || upgrading != (enlarge != "before") {
+				t.Fatalf("wrong portrait size or missing automatic download: %v", area.Size())
+			}
+			tty.Reset()
+			if enlarge != "after" {
+				a.status.Synced = true
+				press(a, tcell.KeyF4)
+				a.draw()
+			}
+			finishPreviews(t, a)
+			finishTransfer(t, a)
+			if enlarge == "after" {
+				photo := transmittedImage(t, tty.Bytes())
+				r, _, _, _ := photo.At(130, 80).RGBA()
+				if photo.Bounds().Size() != image.Pt(160, 240) || r != 65535 || h.shown[0] != area {
+					t.Fatal("the sharper pixels should replace the thumbnail without moving the chat", photo.Bounds())
+				}
+				press(a, tcell.KeyF4)
+				a.draw()
+				finishPreviews(t, a)
+				finishTransfer(t, a)
+			}
+			if h.detail.full == nil || h.detail.full.size != image.Pt(480, 720) ||
+				!slices.Equal(calls, []model.ImageSize{model.PreviewSize, model.FullSize}) {
+				t.Fatal("F4 did not reuse the visible photo's download", calls)
+			}
+			press(a, tcell.KeyEsc)
+			a.draw()
+			finishPreviews(t, a)
+			if h.previews[m.ID].native.size != image.Pt(160, 240) || len(calls) != 2 {
+				t.Fatal("closing the viewer lost or re-downloaded the sharpened image")
+			}
+		})
+	}
+}
+
+func TestKittySkipsUnnecessaryDownloads(t *testing.T) {
+	a, _, m := tinyPortrait(t)
+	large := m
+	large.ID += "-large"
+	a.history.set(model.Messages{Items: []model.Message{m, large}})
+	var downloads []string
+	a.previews.source = imageSourceFunc(func(ctx context.Context, msg model.Message, size model.ImageSize) (model.ImageData, error) {
+		if size == model.FullSize {
+			downloads = append(downloads, msg.ID)
+			return model.ImageData{}, model.ErrNotFound
+		}
+		if msg.ID == large.ID {
+			return model.ImageData{Bytes: m.Media.Download, CanDownload: true}, nil
+		}
+		return model.ImageData{Bytes: m.Media.Thumbnail}, nil
+	})
 	a.draw()
+	finishPreviews(t, a)
+	if len(a.history.shown) != 2 || len(downloads) != 0 {
+		t.Fatal("a sufficiently detailed preview or one with no reference triggered a download", downloads)
+	}
+}
+
+func TestKittyKeepsThumbnailOnFailedUpgrade(t *testing.T) {
+	a, _, m := tinyPortrait(t)
+	a.status.Online, a.status.Synced = false, false
+	requests := 0
+	a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+		if size == model.PreviewSize {
+			return model.ImageData{Bytes: m.Media.Thumbnail, CanDownload: true}, nil
+		}
+		requests++
+		return model.ImageData{}, model.ErrNotFound
+	})
+	a.draw()
+	finishPreviews(t, a)
+	if requests != 0 || len(a.history.shown) != 1 {
+		t.Fatal("offline should only display the embedded image")
+	}
+	a.status.Online, a.status.Synced = true, true
+	for range 3 {
+		a.draw()
+		finishPreviews(t, a)
+	}
+	entry := a.history.previews[m.ID]
+	if requests != 1 || !entry.ready() || entry.native.size != image.Pt(24, 36) || entry.err != nil {
+		t.Fatal("failed upgrade lost a thumbnail or repeated network work")
+	}
+}
+
+func TestKittyCancelsOffscreenUpgrade(t *testing.T) {
+	a, tty, m := tinyPortrait(t)
+	filler := model.Message{ID: "older", ChatID: m.ChatID, Timestamp: m.Timestamp - 1, Kind: "text", Text: strings.Repeat("línea\n", 60)}
+	a.history.set(model.Messages{Items: []model.Message{filler, m}})
+	a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+		if size == model.PreviewSize {
+			return model.ImageData{Bytes: m.Media.Thumbnail, CanDownload: true}, nil
+		}
+		<-ctx.Done()
+		return model.ImageData{}, ctx.Err()
+	})
+	a.draw()
+	a.previewReady(take(t, a.previews.done))
+	a.draw()
+	if a.previews.active == nil || !a.previews.active.upgrade {
+		t.Fatal("expected a pending improvement")
+	}
+	// Scroll until even the first line of the picture is below the screen.
+	a.scroll(a.layout.bodyRows + 2 - a.history.shown[0].Min.Y)
+	a.draw()
+	r := take(t, a.previews.done)
+	if !errors.Is(r.err, context.Canceled) {
+		t.Fatal("offscreen request was not cancelled")
+	}
+	tty.Reset()
+	r.err, r.native, r.file = nil, &terminalImage{size: image.Pt(160, 240)}, m.Media.Download
+	a.previewReady(r)
+	a.draw()
+	entry := a.history.previews[m.ID]
+	if len(entry.file) != 0 || entry.native == r.native || tty.Len() != 0 || a.previews.busy {
+		t.Fatal("a late offscreen upgrade reached the cache or the terminal")
+	}
+}
+
+func TestKittyInlineTransfersFollowVisibleRows(t *testing.T) {
+	var out bytes.Buffer
+	g := &kittyGraphics{out: &out}
+	picture := func(n int) *terminalImage {
+		return &terminalImage{size: image.Pt(100, 200), data: make([]byte, n)}
+	}
+	first, second, third := picture(5), picture(2*burstBytes), picture(2*burstBytes)
+	show := func() {
+		g.removeHidden(false)
+		g.show()
+	}
+	g.row(first, 1, 2, 10, 10, 9)
+	g.row(second, 1, 3, 10, 10, 0)
+	g.row(third, 1, 4, 10, 10, 0)
+	show()
+	if g.upload == nil || g.upload.terminalImage != second || g.last[2].id != 0 || g.advance() != nil {
+		t.Fatal("expected a single active inline transmission")
+	}
+	id := g.upload.id
+	g.row(second, 1, 2, 10, 10, 4)
+	g.row(third, 1, 3, 10, 10, 0)
+	show()
+	if g.upload == nil || g.upload.id != id || g.advance() != nil || g.upload != nil {
+		t.Fatal("removing the first picture interrupted the second")
+	}
+	if !strings.Contains(out.String(), fmt.Sprintf("a=p,i=%d,p=1,q=2,C=1,x=0,y=80,w=100,h=20", id)) {
+		t.Fatal("the completed upload used a stale crop")
+	}
+	g.row(second, 1, 2, 10, 10, 4)
+	g.row(third, 1, 3, 10, 10, 0)
+	show()
+	if g.upload == nil || g.upload.terminalImage != third {
+		t.Fatal("the next visible picture did not start")
+	}
+	out.Reset()
+	show()
+	if g.upload != nil || len(g.last) > 0 || strings.Count(out.String(), "a=d,d=I") != 2 {
+		t.Fatal("a partial image remained after the privacy screen")
+	}
 }
 
 func transmittedImage(t testing.TB, raw []byte) image.Image {
@@ -243,6 +456,7 @@ func TestInterruptFullImageUpload(t *testing.T) {
 			if g.upload == nil || g.advance() != nil || g.upload == nil {
 				t.Fatal("expected an unfinished transfer")
 			}
+			interrupted := g.upload
 			tty.Reset()
 			switch action {
 			case "escape":
@@ -273,8 +487,13 @@ func TestInterruptFullImageUpload(t *testing.T) {
 				a.apply(snapshot{status: model.Status{State: "logged_out"}})
 			}
 			a.draw()
-			if g.upload != nil || h.detail.full != nil || !bytes.HasPrefix(tty.Bytes(), []byte("\x1b_Ga=d,d=I")) {
+			// A different image may itself need a multi-part transfer.
+			deletion := fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,", interrupted.id)
+			if g.upload == interrupted || h.detail.full != nil || !bytes.HasPrefix(tty.Bytes(), []byte(deletion)) {
 				t.Fatal("partial native image remained visible")
+			}
+			if g.upload != nil && (len(g.last) == 0 || g.upload.terminalImage == interrupted.terminalImage) {
+				t.Fatal("an aborted image was queued again")
 			}
 			if action == "blur" && (len(g.last) != 0 || strings.TrimSpace(painted(screen)) != "") {
 				t.Fatal("lost focus did not leave the terminal blank")

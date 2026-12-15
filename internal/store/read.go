@@ -315,23 +315,28 @@ func rank(status string) int {
 	}
 }
 
-const messageColumns = `
-SELECT m.seq,m.jid,m.mid,m.sender_id,
-       coalesce((SELECT name FROM wc_chats WHERE jid=m.sender_id AND locked=0 AND name_rank>=3 AND name<>''),m.sender),
-       m.mine,m.ts,m.kind,m.body,m.status,m.reply_to,m.edited_at>0,m.expires
+// Only check for the media row by primary key. Bytes and download credentials
+// are read separately, when the local terminal actually shows the image.
+const messageFields = `
+       m.mine,m.ts,m.kind,m.body,m.status,m.reply_to,m.edited_at>0,m.expires,
+       CASE WHEN m.kind IN ('image','sticker') THEN
+           NOT EXISTS (SELECT 1 FROM wc_media a WHERE a.seq=m.seq)
+       ELSE 0 END
 FROM wc_messages AS m`
 
+const messageColumns = `
+SELECT m.seq,m.jid,m.mid,m.sender_id,
+       coalesce((SELECT name FROM wc_chats WHERE jid=m.sender_id AND locked=0 AND name_rank>=3 AND name<>''),m.sender),` + messageFields
+
 const messageColumnsFast = `
-SELECT m.seq,m.jid,m.mid,m.sender_id,m.sender,
-       m.mine,m.ts,m.kind,m.body,m.status,m.reply_to,m.edited_at>0,m.expires
-FROM wc_messages AS m`
+SELECT m.seq,m.jid,m.mid,m.sender_id,m.sender,` + messageFields
 
 func scanMessage(row scanner) (model.Message, int64, error) {
 	var m model.Message
 	var seq int64
 	var status int
 	err := row.Scan(&seq, &m.ChatID, &m.ID, &m.SenderID, &m.Sender, &m.FromMe, &m.Timestamp, &m.Kind,
-		&m.Text, &status, &m.ReplyTo, &m.Edited, &m.ExpiresAt)
+		&m.Text, &status, &m.ReplyTo, &m.Edited, &m.ExpiresAt, &m.MediaMissing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Message{}, 0, model.ErrNotFound
 	}

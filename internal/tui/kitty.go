@@ -126,6 +126,9 @@ func (g *kittyGraphics) row(src *terminalImage, x, y, cols, total, line int) {
 // independently of the text, so force a fresh transmission on sync.
 func (g *kittyGraphics) removeHidden(sync bool) {
 	for _, prev := range g.last {
+		if prev.id == 0 {
+			continue // waiting for another visible transfer to finish
+		}
 		keep := false
 		if !sync {
 			for i := range g.next {
@@ -137,8 +140,10 @@ func (g *kittyGraphics) removeHidden(sync bool) {
 			}
 		}
 		if !keep {
-			// A delete also aborts a partially transmitted image.
-			g.upload = nil
+			// Removing a different row must not interrupt this transfer.
+			if g.upload != nil && g.upload.id == prev.id {
+				g.upload = nil
+			}
 			fmt.Fprintf(g.out, "\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", prev.id)
 		}
 	}
@@ -148,18 +153,22 @@ func (g *kittyGraphics) show() {
 	for i := range g.next {
 		cur := &g.next[i]
 		if cur.id == 0 {
+			// Kitty chunks belonging to separate images cannot interleave.
+			// Recheck the visible placements after the current upload.
+			if g.upload != nil {
+				continue
+			}
 			cur.id = rand.Uint32() | 1
 			tx := &transmission{id: cur.id, terminalImage: cur.src}
-			// The full-size viewer always owns the entire viewport. Pump
-			// its large transfers between input events on the UI goroutine.
-			if cur.total == 0 && len(tx.data) > burstBytes {
+			if len(tx.data) > burstBytes {
 				g.upload = tx
 				continue
 			}
 			if err := tx.write(g.out, len(tx.data)); err != nil {
 				continue
 			}
-		} else if g.upload != nil || !g.resized && i < len(g.last) && *cur == g.last[i] {
+		} else if (g.upload != nil && g.upload.id == cur.id) ||
+			(!g.resized && i < len(g.last) && *cur == g.last[i]) {
 			continue
 		}
 		g.place(cur)
@@ -241,7 +250,14 @@ func (g *kittyGraphics) advance() error {
 	}
 	if tx.offset == len(tx.data) {
 		g.upload = nil
-		g.place(&g.last[0])
+		// The user may have scrolled during the upload. Use the latest
+		// crop of this image, which can be anywhere in the visible frame.
+		for i := range g.last {
+			if g.last[i].id == tx.id {
+				g.place(&g.last[i])
+				break
+			}
+		}
 	}
 	return nil
 }

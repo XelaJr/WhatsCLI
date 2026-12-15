@@ -134,7 +134,7 @@ func TestFullImageOnlyOnDemand(t *testing.T) {
 		calls++
 		return []byte("complete"), nil
 	}
-	if data, err := viewer.LoadImage(ctx, m, model.PreviewSize); err != nil || data.Size != model.PreviewSize ||
+	if data, err := viewer.LoadImage(ctx, m, model.PreviewSize); err != nil || data.Size != model.PreviewSize || !data.CanDownload ||
 		!bytes.Equal(data.Bytes, im.JPEGThumbnail) || calls != 0 {
 		t.Fatal("thumbnail requested a network download")
 	}

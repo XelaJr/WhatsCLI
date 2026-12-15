@@ -38,7 +38,7 @@ func previewSource(thumb []byte, src imageSource) *model.Media {
 	sticker, _ := src.(*waE2E.StickerMessage)
 	if !sticker.GetIsLottie() && validImageSource(src) {
 		// Photos and stickers both use whatsmeow.MediaImage. Keep the
-		// authenticated path alongside the thumbnail for explicit enlargement.
+		// authenticated path for visible previews and the full-size viewer.
 		// Sender-supplied URLs and unrelated message fields stay out.
 		ref, err := proto.Marshal(&waE2E.ImageMessage{
 			DirectPath: new(src.GetDirectPath()), MediaKey: src.GetMediaKey(),

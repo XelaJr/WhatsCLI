@@ -59,6 +59,8 @@ type Client struct {
 	workers                    sync.WaitGroup
 	outbound                   chan struct{}
 	downloads                  chan struct{}
+	recoveries                 chan struct{}
+	mediaRequest               atomic.Pointer[mediaRequest]
 	groupsOnce                 sync.Once
 }
 
@@ -113,6 +115,7 @@ func New(ctx context.Context, db *sql.DB, sink model.Sink) (*Client, error) {
 		imports:       make(chan struct{}, 1),
 		outbound:      make(chan struct{}, 1),
 		downloads:     make(chan struct{}, 1),
+		recoveries:    make(chan struct{}, 1),
 		book:          directory{lids: container.LIDMap},
 	}
 	if err := c.prepareImports(ctx); err != nil {

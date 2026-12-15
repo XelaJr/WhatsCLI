@@ -59,6 +59,9 @@ type Message struct {
 	ExpiresAt int64  `json:"expires_at,omitempty"`
 	FromMe    bool   `json:"from_me"`
 	Edited    bool   `json:"edited,omitempty"`
+	// A text-only image or sticker has no thumbnail or download reference.
+	// A later history sync can fill it in without changing the message text.
+	MediaMissing bool `json:"-"`
 	// Input only. Regular reads, including search and replies, never fetch
 	// preview bytes or download credentials from the encrypted store.
 	Media *Media `json:"-"`
@@ -95,14 +98,34 @@ const (
 )
 
 type ImageData struct {
-	Bytes []byte    `json:"-"`
-	Size  ImageSize `json:"-"` // actual source, even if a preview required a download
+	Bytes       []byte    `json:"-"`
+	Size        ImageSize `json:"-"` // actual source, even if a preview required a download
+	CanDownload bool      `json:"-"` // embedded thumbnail also has an attachment reference
 }
 
 // ImageSource is intentionally separate from API and Access. Only the local
 // terminal can request image bytes, not shared clients or agents.
 type ImageSource interface {
 	LoadImage(context.Context, Message, ImageSize) (ImageData, error)
+}
+
+// MediaRecovery is confined to the profile owner's terminal. The phone
+// lookup is separate from loading pixels and cannot be invoked over IPC.
+type MediaRecovery interface {
+	RecoverMedia(context.Context, []Message) error
+}
+
+const MaxMediaRecovery = 8
+
+func (m Message) MissingImage() bool {
+	return m.MediaMissing && !m.Edited && (m.Kind == "image" || m.Kind == "sticker")
+}
+
+// Match the original envelope, irrespective of receipts or contact renames.
+func (m Message) SameAttachment(other Message) bool {
+	return m.ChatID == other.ChatID && m.ID == other.ID && m.Kind == other.Kind &&
+		m.FromMe == other.FromMe && m.SenderID == other.SenderID && m.Timestamp == other.Timestamp &&
+		m.ExpiresAt == other.ExpiresAt && m.Edited == other.Edited
 }
 
 type Receipt struct {

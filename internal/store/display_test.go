@@ -38,12 +38,30 @@ func TestDisplayMigrationAndProfileIsolation(t *testing.T) {
 	if _, err := s.Media(ctx, m); !errors.Is(err, model.ErrNotFound) {
 		t.Fatal("old message acquired an image without a sync")
 	}
+	checkPage := func(missing bool) {
+		t.Helper()
+		for _, query := range []string{"", "excursion"} {
+			page, err := s.Messages(ctx, model.MessageQuery{ChatID: directID, Query: query})
+			if err != nil || len(page.Items) != 1 {
+				t.Fatal("missing migrated message", err)
+			}
+			got := page.Items[0]
+			if got.MediaMissing != missing || got.Media != nil || got.Text != m.Text {
+				t.Fatal("wrong media availability or attachment bytes on the text path")
+			}
+			if out, err := json.Marshal(got); err != nil || bytes.Contains(out, []byte("MediaMissing")) {
+				t.Fatal("local media availability exposed in JSON")
+			}
+		}
+	}
+	checkPage(true)
 	settings := model.Display{ShowMedia: true, KeepVisible: true}
 	if err = s.SaveDisplay(ctx, settings); err != nil {
 		t.Fatal(err)
 	}
 	m.Media = &model.Media{Thumbnail: []byte("private")}
 	apply(t, s, model.Batch{History: true, Messages: []model.Message{m}})
+	checkPage(false)
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}

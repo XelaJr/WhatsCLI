@@ -80,7 +80,7 @@ func (f *fake) LoadImage(ctx context.Context, m model.Message, size model.ImageS
 		data, err := (demo.Transport{}).DownloadImage(ctx, m.Media.Download)
 		return model.ImageData{Bytes: data, Size: size}, err
 	}
-	return model.ImageData{Bytes: m.Media.Thumbnail}, ctx.Err()
+	return model.ImageData{Bytes: m.Media.Thumbnail, CanDownload: len(m.Media.Download) > 0}, ctx.Err()
 }
 
 func simulation(t testing.TB, width, height int) tcell.SimulationScreen {

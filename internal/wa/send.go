@@ -18,8 +18,8 @@ func (c *Client) NewMessageID() string {
 	return c.wa.GenerateMessageID()
 }
 
-// Sends and logout share a slot. A slow preview has its own slot so it
-// can't delay either of them. Closing cancels and joins both.
+// Sends and logout share a slot. Attachment downloads and phone lookups
+// have independent slots. Closing cancels and joins all three.
 func (c *Client) begin(ctx context.Context, slot chan struct{}) (context.Context, func(), error) {
 	c.lifecycle.Lock()
 	if c.closed || c.ctx == nil || !c.state.Load().Online {

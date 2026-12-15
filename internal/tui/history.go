@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image"
 	"slices"
 	"strings"
 	"time"
@@ -47,6 +48,7 @@ type timeline struct {
 	expires        int64
 	previews       map[string]*preview
 	previewHeight  int
+	previewCell    image.Point
 	monochrome     bool
 	shown          []imageArea
 	zoom           string
@@ -146,7 +148,7 @@ func (h *timeline) prepare(width, height int, now time.Time) {
 			h.bodies[i] = body
 			anchored := h.anchorID != "" && m.ID == h.anchorID
 			h.appendWrapped(int32(i), body, width, anchored)
-			if h.previewHeight > 0 && (m.Kind == "image" || m.Kind == "sticker") {
+			if h.previewHeight > 0 && !m.MediaMissing && (m.Kind == "image" || m.Kind == "sticker") {
 				h.appendPreview(i, width, anchored)
 			}
 		}
@@ -405,9 +407,18 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 	if a.display.ShowMedia && a.previews.source != nil {
 		previewHeight = min(12, max(2, l.bodyRows*2/5))
 	}
-	if h.previewHeight != previewHeight {
+	cell := h.previewCell
+	if p.graphics == nil || previewHeight == 0 {
+		cell = image.Point{}
+	} else if cell == (image.Point{}) || p.graphics.resized {
+		cell = p.graphics.cellSize()
+		if cell == (image.Point{}) {
+			cell = image.Pt(10, 20)
+		}
+	}
+	if h.previewHeight != previewHeight || h.previewCell != cell {
 		h.invalidate()
-		h.previewHeight, h.monochrome = previewHeight, p.monochrome
+		h.previewHeight, h.previewCell, h.monochrome = previewHeight, cell, p.monochrome
 	}
 	h.prepare(bodyWidth, l.bodyRows, now)
 	if a.focus == selectReply {
@@ -462,7 +473,10 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 		}
 		if r.start == previewRow {
 			entry := h.previews[m.ID]
-			if entry != nil && entry.image != nil {
+			if entry != nil {
+				entry.visible = true
+			}
+			if entry.ready() {
 				h.addArea(m.ID, bodyX, y, entry.tile.cols)
 				p.imageRow(bodyX, y, entry, &entry.tile, int(r.end))
 			} else {
@@ -481,8 +495,25 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 			}
 			p.put(bodyX-2-h.authorCells[r.item], y, nameWidth, h.authors[r.item], nameStyle)
 		}
-		p.put(bodyX, y, bodyWidth, h.content(r), style)
+		right := p.put(bodyX, y, bodyWidth, h.content(r), style)
+		if previewHeight > 0 && m.MediaMissing && int(r.end) == len(h.bodies[r.item]) {
+			note := " · " + a.missingMediaLabel(m, now)
+			if left := bodyX + bodyWidth - right; left >= cells(note) {
+				p.put(right, y, left, note, p.mutedItalic)
+			}
+		}
 		y++
+	}
+	// Keep successful previews for this page. A failed download gets one
+	// fresh attempt when its row comes back into view, never on every redraw.
+	for id, entry := range h.previews {
+		if !entry.visible {
+			if entry.err != nil {
+				delete(h.previews, id)
+			}
+			entry.upgradeFailed = false
+		}
+		entry.visible = false
 	}
 }
 

@@ -103,6 +103,7 @@ func (a *app) key(ev *tcell.EventKey) bool {
 		a.sync, a.want = true, all
 		a.markFailed = ""
 		a.history.retryPreviews()
+		a.recovery.recent = nil
 		return false
 	}
 	if a.hidden || a.revalidating {
