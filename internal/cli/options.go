@@ -50,6 +50,7 @@ var validFlags = map[string][]string{
 	"logout":   {"confirm", "json", "timeout"},
 	"forget":   {"confirm", "json"},
 	"version":  {"json"},
+	"license":  {"json"},
 	"help":     {"json"},
 }
 
@@ -207,6 +208,7 @@ Perfil
   logout --confirm                 Desvincular el dispositivo y borrar datos locales
   forget --confirm                 Borrar solo datos locales, sin desvincular
   version                          Mostrar la versión
+  license                          Consultar la GPLv3 y los avisos de terceros
 
 Cliente no oficial. Consulta los términos de WhatsApp antes de vincular.
 `

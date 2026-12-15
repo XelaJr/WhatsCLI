@@ -4,3 +4,5 @@ go.sum text eol=lf
 *.go text eol=lf
 *.sql text eol=lf
 *.sh text eol=lf
+LICENSE text eol=lf
+THIRD_PARTY_NOTICES.md text eol=lf

@@ -170,3 +170,13 @@ make bench-cli
 ```
 
 `make check` verifica módulos, ejecuta `go vet` y las pruebas con detector de carreras. Después prueba la terminal, la CLI y MCP con datos ficticios. Este último paso usa Python 3 sin paquetes adicionales. `make audit` consulta la base de vulnerabilidades de Go. Los [resultados y las condiciones de las pruebas](docs/pruebas.md) separan los tiempos del almacén, la interfaz y los procesos completos.
+
+## Licencia
+
+Copyright © 2026 [XelaJr](https://github.com/XelaJr). WhatsCLI se distribuye bajo la [Licencia Pública General de GNU, versión 3](LICENSE) (`GPL-3.0-only`), sin garantía en la medida permitida por la ley.
+
+El comando `whatscli license` muestra la licencia y los [avisos de terceros](THIRD_PARTY_NOTICES.md) sin abrir el perfil ni conectarte a WhatsApp. Si usas v0.1.0, consulta los dos documentos en [su página de descarga](https://github.com/XelaJr/WhatsCLI/releases/tag/v0.1.0).
+
+En [GitHub Releases](https://github.com/XelaJr/WhatsCLI/releases), descarga `whatscli_<versión>_source.tar.gz` para obtener el código, los scripts de compilación y los paquetes de Go de esa versión, incluido SQLCipher. Con los requisitos de compilación de tu sistema ya instalados, ejecuta `go build -mod=vendor ./cmd/whatscli` en la carpeta descomprimida para usar esas fuentes locales. El archivo `SOURCES.md` de cada publicación indica dónde obtener OpenSSL para cada plataforma.
+
+Al actualizar dependencias, ejecuta `python3 scripts/notices.py` desde la raíz y revisa los cambios en los avisos. La opción `--check` comprueba que estén al día sin modificarlos.
