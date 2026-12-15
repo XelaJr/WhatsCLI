@@ -454,6 +454,9 @@ type terminalGraphics struct {
 	txBuf         []byte
 	resident      map[*terminalImage]uint32
 	residentOrder []*terminalImage
+	rasterCache   map[rasterCacheKey]*cachedRaster
+	rasterOrder   []rasterCacheKey
+	rasterBytes   int
 }
 
 func (g *terminalGraphics) cellSize() image.Point {

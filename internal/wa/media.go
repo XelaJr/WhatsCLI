@@ -97,8 +97,8 @@ type imageFlight struct {
 }
 
 func (c *Client) DownloadImage(ctx context.Context, ref []byte) ([]byte, error) {
-	var im waE2E.ImageMessage
-	if proto.Unmarshal(ref, &im) != nil || !validImageSource(&im) {
+	im := new(waE2E.ImageMessage)
+	if proto.Unmarshal(ref, im) != nil || !validImageSource(im) {
 		return nil, model.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
@@ -141,7 +141,6 @@ func (c *Client) DownloadImage(ctx context.Context, ref []byte) ([]byte, error) 
 			c.inflight[key] = flight
 			c.inflightMu.Unlock()
 
-			imCopy := im
 			go func() {
 				defer c.workers.Done()
 				defer flightCancel()
@@ -153,7 +152,7 @@ func (c *Client) DownloadImage(ctx context.Context, ref []byte) ([]byte, error) 
 					c.inflightMu.Unlock()
 					close(flight.done)
 				}()
-				flight.data, flight.err = c.downloadImageOnce(clientCtx, flightCtx, &imCopy)
+				flight.data, flight.err = c.downloadImageOnce(clientCtx, flightCtx, im)
 			}()
 		}
 	}

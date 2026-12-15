@@ -12,6 +12,8 @@ import (
 	"image/png"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,10 +144,13 @@ func TestKittySkipsUnnecessaryDownloads(t *testing.T) {
 	large := m
 	large.ID += "-large"
 	a.history.set(model.Messages{Items: []model.Message{m, large}})
+	var mu sync.Mutex
 	var downloads []string
 	a.previews.source = imageSourceFunc(func(ctx context.Context, msg model.Message, size model.ImageSize) (model.ImageData, error) {
 		if size == model.FullSize {
+			mu.Lock()
 			downloads = append(downloads, msg.ID)
+			mu.Unlock()
 			return model.ImageData{}, model.ErrNotFound
 		}
 		if msg.ID == large.ID {
@@ -696,16 +701,16 @@ func TestKittyGPUCacheReusesPixelsAcrossScrollAndF4AndPurgesOnPrivacy(t *testing
 func TestSessionPreviewCacheInstantChatSwitchAndPrivacyWipe(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	a, _, api := fixture(t, 110, 36)
-	calls := 0
+	var calls atomic.Int32
 	a.previews.source = imageSourceFunc(func(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
-		calls++
+		calls.Add(1)
 		return api.LoadImage(ctx, m, size)
 	})
 	press(a, tcell.KeyF2)
 	a.draw()
 	finishPreviews(t, a)
-	if calls != 2 || len(a.history.shown) != 2 {
-		t.Fatalf("expected 2 initial loads, got calls=%d shown=%d", calls, len(a.history.shown))
+	if calls.Load() != 2 || len(a.history.shown) != 2 {
+		t.Fatalf("expected 2 initial loads, got calls=%d shown=%d", calls.Load(), len(a.history.shown))
 	}
 
 	// Switch to chat 1 and back to chat 0: previews must restore instantly from RAM cache.
@@ -713,8 +718,8 @@ func TestSessionPreviewCacheInstantChatSwitchAndPrivacyWipe(t *testing.T) {
 	refresh(t, a)
 	press(a, tcell.KeyUp)
 	refresh(t, a)
-	if calls != 2 || len(a.history.shown) != 2 || a.previews.busy {
-		t.Fatalf("chat switch did not restore cached previews instantaneously: calls=%d shown=%d busy=%v", calls, len(a.history.shown), a.previews.busy)
+	if calls.Load() != 2 || len(a.history.shown) != 2 || a.previews.busy {
+		t.Fatalf("chat switch did not restore cached previews instantaneously: calls=%d shown=%d busy=%v", calls.Load(), len(a.history.shown), a.previews.busy)
 	}
 
 	// Turning F2 off must wipe the session preview cache completely.

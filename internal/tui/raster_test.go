@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"testing"
 
+	"github.com/XelaJr/WhatsCLI/internal/demo"
 	"github.com/XelaJr/WhatsCLI/internal/model"
 	"github.com/mattn/go-sixel"
 )
@@ -181,3 +182,247 @@ func TestGraphicsEraseUsesTheActualTextBackground(t *testing.T) {
 		}
 	}
 }
+
+func TestSixelPhotoRoundTripAccuracy(t *testing.T) {
+	ctx := t.Context()
+	raw, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:faro"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pic := nativeImage(ctx, decodeImage(ctx, raw), false)
+	pos := placement{
+		src:  pic,
+		cell: image.Pt(10, 20),
+		x:    1, y: 2, cols: 48, rows: 16,
+		crop: image.Rectangle{Max: pic.size},
+	}
+	wantImg := pos.raster()
+	if wantImg == nil {
+		t.Fatal("nil raster")
+	}
+	jobCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	job := &rasterJob{place: pos, protocol: sixelProtocol, ctx: jobCtx, cancel: cancel, strips: make(chan []byte, 4)}
+	go func() {
+		defer close(job.strips)
+		job.encode(sixelProtocol)
+	}()
+	totalY := 0
+	var absErr int64
+	var samples int64
+	for strip := range job.strips {
+		band := decodeBand(t, strip, sixelProtocol)
+		if band.Bounds().Dx() != wantImg.Rect.Dx() {
+			t.Fatalf("band width %d, want %d", band.Bounds().Dx(), wantImg.Rect.Dx())
+		}
+		for by := range band.Bounds().Dy() {
+			for x := 0; x < band.Bounds().Dx(); x += 4 {
+				got := color.RGBAModel.Convert(band.At(x, by)).(color.RGBA)
+				want := wantImg.RGBAAt(x, totalY+by)
+				dr := int64(got.R) - int64(want.R)
+				dg := int64(got.G) - int64(want.G)
+				db := int64(got.B) - int64(want.B)
+				if dr < 0 {
+					dr = -dr
+				}
+				if dg < 0 {
+					dg = -dg
+				}
+				if db < 0 {
+					db = -db
+				}
+				absErr += dr + dg + db
+				samples += 3
+			}
+		}
+		totalY += band.Bounds().Dy()
+	}
+	if totalY != wantImg.Rect.Dy() {
+		t.Fatalf("decoded height %d, want %d", totalY, wantImg.Rect.Dy())
+	}
+	meanErr := float64(absErr) / float64(samples)
+	if meanErr > 12.0 {
+		t.Fatalf("sixel quantization mean channel error too high: %.2f", meanErr)
+	}
+}
+
+func TestRasterBandCacheReusesOnScrollAndPurgesOnPrivacy(t *testing.T) {
+	t.Setenv("KONSOLE_VERSION", "")
+	for _, protocol := range []imageProtocol{sixelProtocol, itermProtocol} {
+		src := testPattern(300, 200)
+		var out bytes.Buffer
+		g := terminalGraphics{out: &out, protocol: protocol, reported: image.Pt(10, 20), keepHidden: true}
+
+		// Frame 1: cold cache -> encodes asynchronously and populates cache.
+		for r := range 10 {
+			g.row(src, 2, 4+r, 30, 10, r)
+		}
+		g.removeHidden(false)
+		g.show()
+		if g.render == nil {
+			t.Fatal("expected cold raster job")
+		}
+		for data := range g.render.strips {
+			if err := g.drawStrip(data, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := g.drawStrip(nil, false); err != nil {
+			t.Fatal(err)
+		}
+		if len(g.rasterCache) != 1 || g.rasterBytes == 0 {
+			t.Fatalf("expected 1 cached raster, got %d (%d bytes)", len(g.rasterCache), g.rasterBytes)
+		}
+
+		// Frame 2: scroll down 2 rows -> hits cache synchronously (no worker!).
+		out.Reset()
+		for r := range 10 {
+			g.row(src, 2, 6+r, 30, 10, r)
+		}
+		g.removeHidden(false)
+		g.show()
+		if g.render != nil {
+			t.Fatal("scroll missed position-independent raster cache")
+		}
+		if len(g.last) != 1 || g.last[0].id != paintedRaster || !bytes.Contains(out.Bytes(), []byte("\x1b[7;3H")) {
+			t.Fatalf("cached scroll did not paint at new row: last=%+v", g.last)
+		}
+
+		// Frame 3: privacy curtain (keepHidden=false) must immediately wipe cache.
+		g.keepHidden = false
+		g.removeHidden(false)
+		g.show()
+		if len(g.rasterCache) != 0 || g.rasterBytes != 0 {
+			t.Fatalf("privacy hide retained raster cache: %d entries, %d bytes", len(g.rasterCache), g.rasterBytes)
+		}
+		g.workers.Wait()
+	}
+}
+
+func demoFullPhotoRGBA(b *testing.B) *terminalImage {
+	b.Helper()
+	ctx := b.Context()
+	raw, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:faro"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	src := decodeImage(ctx, raw)
+	if src == nil {
+		b.Fatal("nil decoded photo")
+	}
+	return nativeImage(ctx, src, false)
+}
+
+func demoInlineThumbRGBA(b *testing.B) *terminalImage {
+	b.Helper()
+	ctx := b.Context()
+	raw, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:faro"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	mini := decodeThumbnail(ctx, raw, image.Pt(360, 240))
+	if mini == nil {
+		b.Fatal("nil thumb")
+	}
+	return &terminalImage{size: mini.Rect.Size(), pixels: mini}
+}
+
+func BenchmarkRasterPlacementFullPhoto(b *testing.B) {
+	pic := demoFullPhotoRGBA(b)
+	pos := placement{
+		src:  pic,
+		cell: image.Pt(10, 20),
+		x:    1, y: 2, cols: 90, rows: 30,
+		crop: image.Rectangle{Max: pic.size},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if img := pos.raster(); img == nil {
+			b.Fatal("nil raster")
+		}
+	}
+}
+
+func benchRasterEncode(b *testing.B, protocol imageProtocol, pic *terminalImage, cols, rows int) {
+	pos := placement{
+		src:  pic,
+		cell: image.Pt(10, 20),
+		x:    1, y: 2, cols: cols, rows: rows,
+		crop: image.Rectangle{Max: pic.size},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		ctx, cancel := context.WithCancel(context.Background())
+		job := &rasterJob{place: pos, ctx: ctx, cancel: cancel, strips: make(chan []byte, 4)}
+		go func() {
+			defer close(job.strips)
+			job.encode(protocol)
+		}()
+		n := 0
+		for strip := range job.strips {
+			n += len(strip)
+		}
+		cancel()
+		if n == 0 {
+			b.Fatal("empty raster output")
+		}
+	}
+}
+
+func BenchmarkRasterEncodeSixelFullPhoto(b *testing.B) {
+	benchRasterEncode(b, sixelProtocol, demoFullPhotoRGBA(b), 90, 30)
+}
+
+func BenchmarkRasterEncodeSixelInlineThumb(b *testing.B) {
+	benchRasterEncode(b, sixelProtocol, demoInlineThumbRGBA(b), 36, 12)
+}
+
+func BenchmarkRasterEncodeItermFullPhoto(b *testing.B) {
+	benchRasterEncode(b, itermProtocol, demoFullPhotoRGBA(b), 90, 30)
+}
+
+func BenchmarkRasterEncodeItermInlineThumb(b *testing.B) {
+	benchRasterEncode(b, itermProtocol, demoInlineThumbRGBA(b), 36, 12)
+}
+
+func benchRasterScroll(b *testing.B, protocol imageProtocol) {
+	pic := demoInlineThumbRGBA(b)
+	var out bytes.Buffer
+	g := terminalGraphics{out: &out, protocol: protocol, reported: image.Pt(10, 20), keepHidden: true}
+	runFrame := func(topY int) {
+		out.Reset()
+		for r := range 12 {
+			g.row(pic, 2, topY+r, 36, 12, r)
+		}
+		g.removeHidden(false)
+		g.show()
+		if g.render != nil {
+			for data := range g.render.strips {
+				if err := g.drawStrip(data, true); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if err := g.drawStrip(nil, false); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	runFrame(4)
+	b.ResetTimer()
+	b.ReportAllocs()
+	y := 4
+	for b.Loop() {
+		if y == 4 {
+			y = 5
+		} else {
+			y = 4
+		}
+		runFrame(y)
+	}
+	g.keepHidden = false
+	g.removeHidden(true)
+	g.workers.Wait()
+}
+
+func BenchmarkRasterScrollSixel(b *testing.B) { benchRasterScroll(b, sixelProtocol) }
+func BenchmarkRasterScrollIterm(b *testing.B) { benchRasterScroll(b, itermProtocol) }

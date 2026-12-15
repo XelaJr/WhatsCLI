@@ -150,6 +150,7 @@ type cachedPreview struct {
 	entry     *preview
 	cell      image.Point
 	mono      bool
+	kitty     bool
 	maxHeight int
 	approxB   int
 	usedAt    uint64
@@ -166,7 +167,7 @@ func (c *previewCache) clear() {
 	c.bytes = 0
 }
 
-func (c *previewCache) put(p *preview, cell image.Point, mono bool, maxHeight int) {
+func (c *previewCache) put(p *preview, cell image.Point, mono, kitty bool, maxHeight int) {
 	if p == nil || p.err != nil || !p.ready() {
 		return
 	}
@@ -192,7 +193,7 @@ func (c *previewCache) put(p *preview, cell image.Point, mono bool, maxHeight in
 	}
 	c.clock++
 	c.entries[key] = &cachedPreview{
-		entry: p, cell: cell, mono: mono, maxHeight: maxHeight,
+		entry: p, cell: cell, mono: mono, kitty: kitty, maxHeight: maxHeight,
 		approxB: approx, usedAt: c.clock,
 	}
 	c.bytes += approx
@@ -227,7 +228,7 @@ func (c *previewCache) evict(keep mediaKey) {
 	}
 }
 
-func (c *previewCache) get(m model.Message, cell image.Point, mono bool, maxHeight int, nowUnix int64) *preview {
+func (c *previewCache) get(m model.Message, cell image.Point, mono, kitty bool, maxHeight int, nowUnix int64) *preview {
 	if len(c.entries) == 0 {
 		return nil
 	}
@@ -241,7 +242,7 @@ func (c *previewCache) get(m model.Message, cell image.Point, mono bool, maxHeig
 		delete(c.entries, key)
 		return nil
 	}
-	if cp.cell != cell || cp.mono != mono || (cell != (image.Point{}) && cp.maxHeight != maxHeight) {
+	if cp.cell != cell || cp.mono != mono || cp.kitty != kitty || (cell != (image.Point{}) && cp.maxHeight != maxHeight) {
 		return nil
 	}
 	c.clock++
@@ -257,9 +258,10 @@ func (a *app) saveHistoryPreviews() {
 	if len(h.previews) == 0 {
 		return
 	}
+	kitty := a.p.graphics != nil && a.p.graphics.protocol == kittyProtocol
 	for _, p := range h.previews {
 		if p != nil && p.err == nil && p.ready() {
-			a.previewCache.put(p, h.previewCell, h.monochrome, h.previewHeight)
+			a.previewCache.put(p, h.previewCell, h.monochrome, kitty, h.previewHeight)
 		}
 	}
 }
@@ -270,6 +272,7 @@ func (a *app) hydrateHistoryPreviews() {
 	}
 	h := &a.history
 	nowUnix := time.Now().Unix()
+	kitty := a.p.graphics != nil && a.p.graphics.protocol == kittyProtocol
 	for _, m := range h.items {
 		if m.MediaMissing || (m.Kind != "image" && m.Kind != "sticker") {
 			continue
@@ -277,7 +280,7 @@ func (a *app) hydrateHistoryPreviews() {
 		if h.previews[m.ID] != nil {
 			continue
 		}
-		if cached := a.previewCache.get(m, h.previewCell, h.monochrome, h.previewHeight, nowUnix); cached != nil {
+		if cached := a.previewCache.get(m, h.previewCell, h.monochrome, kitty, h.previewHeight, nowUnix); cached != nil {
 			if h.previews == nil {
 				h.previews = make(map[string]*preview)
 			}
@@ -468,11 +471,16 @@ func (a *app) loadVisiblePreview() {
 		}
 	}
 
-	// Dispatch missing local thumbnails first (up to maxLocalPreviewWorkers).
+	// Dispatch missing initial previews first (up to maxLocalPreviewWorkers).
+	// Wait to dispatch lower-priority sharpen upgrades until every visible
+	// placeholder has at least its initial preview on screen so large upgrade
+	// uploads never stall initial thumbnails.
+	hasMissing := false
 	for _, w := range want {
 		if w.upgrade {
 			continue
 		}
+		hasMissing = true
 		key := previewJobKey{chatID: w.msg.ChatID, msgID: w.msg.ID, size: model.PreviewSize}
 		if _, running := l.jobs[key]; running {
 			continue
@@ -481,6 +489,9 @@ func (a *app) loadVisiblePreview() {
 			break
 		}
 		a.loadImage(&previewJob{key: key, message: *w.msg, size: model.PreviewSize}, nil)
+	}
+	if hasMissing {
+		return
 	}
 
 	// Dispatch visible upgrades concurrently in the network lane (or local lane

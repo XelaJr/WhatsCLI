@@ -80,8 +80,15 @@ func Show(ctx context.Context, pic *image.RGBA, actual bool) int {
 		header[8] = 1
 	}
 	_, err = pipe.Write(header[:])
-	for y := 0; y < pic.Rect.Dy() && err == nil; y++ {
-		_, err = pipe.Write(pic.Pix[y*pic.Stride:][:pic.Rect.Dx()*4])
+	if err == nil {
+		rowBytes := pic.Rect.Dx() * 4
+		if pic.Stride == rowBytes {
+			_, err = pipe.Write(pic.Pix[:pic.Rect.Dy()*pic.Stride])
+		} else {
+			for y := 0; y < pic.Rect.Dy() && err == nil; y++ {
+				_, err = pipe.Write(pic.Pix[y*pic.Stride : y*pic.Stride+rowBytes])
+			}
+		}
 	}
 	var ack [1]byte
 	if err == nil {
