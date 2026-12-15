@@ -127,12 +127,16 @@ func checkHandle(h windows.Handle, dir bool) bool {
 	if err != nil {
 		return false
 	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	token := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
 	if err != nil {
 		return false
 	}
 	owner, _, err := sd.Owner()
-	if err != nil || owner == nil || !owner.Equals(user.User.Sid) {
+	// Elevated Windows processes assign BUILTIN\Administrators as the default
+	// owner of newly created files (SQLCipher, temp files) even inside a
+	// user-owned directory with a protected user-only DACL.
+	if err != nil || owner == nil || (!owner.Equals(user.User.Sid) && !(token.IsElevated() && owner.IsWellKnown(windows.WinBuiltinAdministratorsSid))) {
 		return false
 	}
 	dacl, _, err := sd.DACL()
