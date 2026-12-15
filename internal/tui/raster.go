@@ -29,7 +29,7 @@ type rasterJob struct {
 	strips chan []byte
 }
 
-// ECH uses the current background. Match tcell's actual indexed color
+// Match tcell's actual indexed color when blanking raster placements
 // so hiding an image does not leave a silhouette of its dimensions.
 func (p *palette) eraseBackground() string {
 	if p.monochrome || p.colorCount == 0 {
@@ -86,7 +86,7 @@ func (g *terminalGraphics) removeRaster(reset bool) {
 		// A blank frame cell in tcell can still carry physical pixels.
 		// Erase them before repainting text or showing a privacy curtain.
 		if len(erase) == 0 {
-			erase = append(erase, "\x1b7"...)
+			erase = append(erase, "\x1b7\x1b[0m"...)
 			erase = append(erase, g.eraseBG...)
 		}
 		r := old.cells()
@@ -95,8 +95,13 @@ func (g *terminalGraphics) removeRaster(reset bool) {
 			// column. Restore that extra blank cell's background too.
 			r.Max.X++
 		}
+		// In XTerm, ECH clears the visible area but leaves the backing
+		// Sixel graphic intact. Writing real cells also removes its pixels
+		// when a window covering the terminal is moved away.
+		blank := bytes.Repeat([]byte{' '}, r.Dx())
 		for y := r.Min.Y; y < r.Max.Y; y++ {
-			erase = fmt.Appendf(erase, "\x1b[%d;%dH\x1b[%dX", y+1, r.Min.X+1, r.Dx())
+			erase = fmt.Appendf(erase, "\x1b[%d;%dH", y+1, r.Min.X+1)
+			erase = append(erase, blank...)
 		}
 	}
 	if len(erase) > 0 {

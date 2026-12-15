@@ -94,7 +94,7 @@ func TestRasterCommandsMatchSourcePixels(t *testing.T) {
 		}
 		g.removeHidden(false)
 		g.show()
-		if n := bytes.Count(out.Bytes(), []byte("\x1b[44X")); n != 16 {
+		if n := bytes.Count(out.Bytes(), bytes.Repeat([]byte{' '}, 44)); n != 16 {
 			t.Fatalf("erased %d of 16 rows", n)
 		}
 	}
@@ -106,7 +106,7 @@ func TestKonsoleRestoresBackgroundToRightOfPlacement(t *testing.T) {
 	g := terminalGraphics{out: &out, protocol: itermProtocol}
 	g.last = []placement{{id: paintedRaster, x: 2, y: 1, cols: 5, rows: 1}}
 	g.removeHidden(false)
-	if !bytes.Contains(out.Bytes(), []byte("\x1b[2;3H\x1b[6X")) {
+	if !bytes.Contains(out.Bytes(), []byte("\x1b[2;3H      ")) {
 		t.Fatal("stale background remains in the next column")
 	}
 }
