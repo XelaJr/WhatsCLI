@@ -44,6 +44,9 @@ func (c *Client) onEvent(raw any) bool {
 	case *events.HistorySync:
 		return c.history(e.Data)
 	case *events.Message:
+		if c.mediaResponse(e) {
+			return true
+		}
 		info := &e.Info
 		if n := e.Message.GetProtocolMessage().GetHistorySyncNotification(); n != nil {
 			return !info.IsFromMe || c.acceptHistory(info.ID, n)

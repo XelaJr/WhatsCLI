@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image"
 	"slices"
 	"strings"
 	"time"
@@ -12,8 +13,13 @@ import (
 
 // A row points into one sanitized message. Offsets avoid retaining a string
 // header and pointers per line, even for pathological batches of newlines.
-// start == -1 designates the date divider before the message.
+// Negative starts designate a divider or a row in a media preview.
 type row struct{ item, start, end int32 }
+
+const (
+	dateRow    = -1
+	previewRow = -2
+)
 
 type clockBytes [5]byte
 
@@ -38,13 +44,28 @@ type timeline struct {
 	reply          string
 	anchorID       string
 	anchorOffset   int32
+	anchorPreview  int32
 	expires        int64
+	previews       map[string]*preview
+	previewHeight  int
+	previewCell    image.Point
+	monochrome     bool
+	shown          []imageArea
+	zoom           string
+	zoomTile       imageTile
+	detail         imageDetail
 }
 
 func (h *timeline) invalidate() {
 	if i := len(h.rows) - h.scroll - 1; h.scroll > 0 && i >= 0 {
 		r := h.rows[i]
 		h.anchorID, h.anchorOffset = h.items[r.item].ID, r.start
+		h.anchorPreview = 0
+		if r.start == previewRow {
+			// Collapse back to the caption when previews are disabled.
+			h.anchorOffset = int32(len(h.bodies[r.item]))
+			h.anchorPreview = r.end + 1
+		}
 	}
 	h.rows, h.bodies, h.clocks, h.authors, h.authorCells = nil, nil, nil, nil, nil
 	h.width, h.authorWidth, h.expires = 0, 0, 0
@@ -55,6 +76,7 @@ func (h *timeline) set(page model.Messages) {
 	if !slices.Equal(h.items, page.Items) {
 		h.invalidate()
 		h.items = page.Items
+		h.prunePreviews()
 	}
 }
 
@@ -97,13 +119,17 @@ func (h *timeline) prepare(width, height int, now time.Time) {
 		hasPrev := false
 		for i, m := range h.items {
 			if m.ExpiresAt > 0 && m.ExpiresAt <= nowUnix {
+				delete(h.previews, m.ID)
 				continue
 			}
 			if m.ExpiresAt > 0 && (h.expires == 0 || m.ExpiresAt < h.expires) {
 				h.expires = m.ExpiresAt
 			}
 			if !hasPrev || m.Timestamp < prevStart || m.Timestamp >= prevEnd {
-				h.rows = append(h.rows, row{item: int32(i), start: -1})
+				h.rows = append(h.rows, row{item: int32(i), start: dateRow})
+				if h.anchorID == m.ID && h.anchorOffset == dateRow {
+					h.scroll = -len(h.rows)
+				}
 				prevStart, prevEnd = dayBounds(time.Unix(m.Timestamp, 0))
 				hasPrev = true
 			}
@@ -120,7 +146,11 @@ func (h *timeline) prepare(width, height int, now time.Time) {
 				}
 			}
 			h.bodies[i] = body
-			h.appendWrapped(int32(i), body, width, h.anchorID != "" && m.ID == h.anchorID)
+			anchored := h.anchorID != "" && m.ID == h.anchorID
+			h.appendWrapped(int32(i), body, width, anchored)
+			if h.previewHeight > 0 && !m.MediaMissing && (m.Kind == "image" || m.Kind == "sticker") {
+				h.appendPreview(i, width, anchored)
+			}
 		}
 		if h.scroll < 0 {
 			h.scroll += len(h.rows)
@@ -280,10 +310,6 @@ func (h *timeline) revealReply(height int) {
 	}
 }
 
-func sameDay(a, b time.Time) bool {
-	return a.Year() == b.Year() && a.YearDay() == b.YearDay()
-}
-
 func formatDayLabel(buf *[10]byte, ts, todayStart, todayEnd, yestStart int64) []byte {
 	if ts >= todayStart && ts < todayEnd {
 		buf[0], buf[1], buf[2] = 'H', 'o', 'y'
@@ -372,10 +398,28 @@ func (p *painter) receipt(x, y int, state string) {
 
 func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) {
 	p, l, h := a.p, a.layout, &a.history
+	h.shown = h.shown[:0]
 	x, w := l.mainX+1, l.mainWidth-2
 	nameWidth := max(5, min(15, w/7))
 	bodyX := x + 7 + nameWidth + 2
 	bodyWidth := x + w - bodyX
+	previewHeight := 0
+	if a.display.ShowMedia && a.previews.source != nil {
+		previewHeight = min(12, max(2, l.bodyRows*2/5))
+	}
+	cell := h.previewCell
+	if p.graphics == nil || previewHeight == 0 {
+		cell = image.Point{}
+	} else if cell == (image.Point{}) || p.graphics.resized {
+		cell = p.graphics.cellSize()
+		if cell == (image.Point{}) {
+			cell = image.Pt(10, 20)
+		}
+	}
+	if h.previewHeight != previewHeight || h.previewCell != cell {
+		h.invalidate()
+		h.previewHeight, h.previewCell, h.monochrome = previewHeight, cell, p.monochrome
+	}
 	h.prepare(bodyWidth, l.bodyRows, now)
 	if a.focus == selectReply {
 		h.revealReply(l.bodyRows)
@@ -405,7 +449,7 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 	var dateBuf [10]byte
 	for _, r := range h.rows[start:end] {
 		m := h.items[r.item]
-		if r.start < 0 {
+		if r.start == dateRow {
 			label := formatDayLabel(&dateBuf, m.Timestamp, todayStart, todayEnd, yestStart)
 			lw := len(label)
 			mid := x + (w-lw)/2
@@ -424,6 +468,23 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 			p.fill(bodyX, y, bodyWidth, ' ', style)
 			p.putRune(x-1, y, '▌', p.accent)
 		}
+		if m.Kind == "image" || m.Kind == "sticker" {
+			a.layout.media = true
+		}
+		if r.start == previewRow {
+			entry := h.previews[m.ID]
+			if entry != nil {
+				entry.visible = true
+			}
+			if entry.ready() {
+				h.addArea(m.ID, bodyX, y, entry.tile.cols)
+				p.imageRow(bodyX, y, entry, &entry.tile, int(r.end))
+			} else {
+				p.previewLabel(bodyX, y, bodyWidth, entry)
+			}
+			y++
+			continue
+		}
 		if r.start == 0 {
 			clk := h.clocks[r.item]
 			p.putASCII(x, y, 5, clk[:], p.muted)
@@ -434,18 +495,59 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 			}
 			p.put(bodyX-2-h.authorCells[r.item], y, nameWidth, h.authors[r.item], nameStyle)
 		}
-		p.put(bodyX, y, bodyWidth, h.content(r), style)
+		right := p.put(bodyX, y, bodyWidth, h.content(r), style)
+		if previewHeight > 0 && m.MediaMissing && int(r.end) == len(h.bodies[r.item]) {
+			note := " · " + a.missingMediaLabel(m, now)
+			if left := bodyX + bodyWidth - right; left >= cells(note) {
+				p.put(right, y, left, note, p.mutedItalic)
+			}
+		}
 		y++
+	}
+	// Keep successful previews for this page. A failed download gets one
+	// fresh attempt when its row comes back into view, never on every redraw.
+	for id, entry := range h.previews {
+		if !entry.visible {
+			if entry.err != nil {
+				delete(h.previews, id)
+			}
+			entry.upgradeFailed = false
+		}
+		entry.visible = false
 	}
 }
 
 func (a *app) scrollHint(x, y, width int, style styleID) {
-	if a.history.scroll == 0 && a.history.current() == "" {
+	p := a.p
+	right := x + width - 1
+	if a.history.scroll != 0 || a.history.current() != "" {
+		const hint = " ↓ Ctrl+Fin "
+		const hintCells = 12
+		right -= hintCells
+		p.put(right, y, hintCells, hint, style)
+		right--
+	}
+	left := x + 2
+	if a.display.KeepVisible {
+		if left+18 <= right {
+			left = p.put(left, y, 18, " Visible sin foco ", p.warning) + 1
+		} else {
+			left = p.put(left, y, 12, " F3 Visible ", p.warning) + 1
+		}
+	}
+	if !a.layout.media || a.previews.source == nil {
 		return
 	}
-	const hint = " ↓ Ctrl+Fin "
-	const hintCells = 12
-	if len(hint)+3 <= width {
-		a.p.put(x+width-hintCells-1, y, hintCells, hint, style)
+	if !a.display.ShowMedia {
+		if left+14 <= right {
+			p.put(left, y, 14, " F2 Ver fotos ", p.muted)
+		}
+		return
+	}
+	if left+18 <= right && (len(a.history.shown) == 0 || left+31 <= right) {
+		left = p.put(left, y, 18, " F2 Ocultar fotos ", p.accent) + 1
+	}
+	if len(a.history.shown) != 0 && left+12 <= right {
+		p.put(left, y, 12, " F4 Ampliar ", p.accent)
 	}
 }

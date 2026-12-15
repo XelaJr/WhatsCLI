@@ -59,12 +59,13 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### Go y módulos de terceros
 
 <details>
-<summary>Go · LICENSE y 9 componentes más</summary>
+<summary>Go · LICENSE y 10 componentes más</summary>
 
 ```text
 Go · LICENSE
 golang.org/x/crypto v0.61.0 · LICENSE
 golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 · LICENSE
+golang.org/x/image v0.49.0 · LICENSE
 golang.org/x/net v0.65.0 · LICENSE
 golang.org/x/oauth2 v0.35.0 · LICENSE
 golang.org/x/sync v0.25.0 · LICENSE
@@ -105,12 +106,13 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 </details>
 
 <details>
-<summary>Go · PATENTS y 9 componentes más</summary>
+<summary>Go · PATENTS y 10 componentes más</summary>
 
 ```text
 Go · PATENTS
 golang.org/x/crypto v0.61.0 · PATENTS
 golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 · PATENTS
+golang.org/x/image v0.49.0 · PATENTS
 golang.org/x/net v0.65.0 · PATENTS
 golang.org/x/sync v0.25.0 · PATENTS
 golang.org/x/sys v0.51.0 · PATENTS

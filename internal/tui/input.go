@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image"
 	"strings"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
@@ -9,8 +10,9 @@ import (
 
 type paste struct {
 	strings.Builder
-	focus  focus
-	chatID string
+	focus   focus
+	chatID  string
+	discard bool
 }
 
 // While bracketed paste is active all key events are data, never actions.
@@ -18,19 +20,28 @@ type paste struct {
 func (a *app) event(ev tcell.Event) bool {
 	switch ev := ev.(type) {
 	case *tcell.EventResize:
-		a.sync = true
+		// tcell already invalidates text on resize. Sync also erases
+		// Kitty's image IDs, so just replace their placements here.
+		if g := a.p.graphics; g != nil && len(g.last) > 0 {
+			g.resized = true
+		} else {
+			a.sync = true
+		}
 	case *tcell.EventFocus:
 		wasBlurred := a.blurred
 		a.blurred = !ev.Focused
-		if !a.blurred && wasBlurred {
+		if a.blurred && a.paste != nil {
+			a.paste.discard = true
+		}
+		if !a.blurred && wasBlurred && a.maskOnBlur() {
 			a.reveal()
 		}
 	case *tcell.EventPaste:
 		if ev.Start() {
-			a.paste = &paste{focus: a.focus, chatID: a.selected.ID}
+			a.paste = &paste{focus: a.focus, chatID: a.selected.ID, discard: !a.chatActive()}
 		} else if p := a.paste; p != nil {
 			a.paste = nil
-			if a.visible() && a.interactive() && !a.layout.tooSmall && p.focus == a.focus && p.chatID == a.selected.ID {
+			if !p.discard && a.chatActive() && a.interactive() && !a.layout.tooSmall && p.focus == a.focus && p.chatID == a.selected.ID {
 				if p.Len() > model.MaxTextBytes {
 					a.notify("El texto pegado supera los 16 KiB. No se ha añadido.")
 					break
@@ -76,6 +87,9 @@ func (a *app) event(ev tcell.Event) bool {
 
 func (a *app) key(ev *tcell.EventKey) bool {
 	k := ev.Key()
+	if a.blurred && k != tcell.KeyCtrlC {
+		return false
+	}
 	switch k {
 	case tcell.KeyCtrlC:
 		return true
@@ -88,13 +102,19 @@ func (a *app) key(ev *tcell.EventKey) bool {
 	case tcell.KeyCtrlL:
 		a.sync, a.want = true, all
 		a.markFailed = ""
+		a.history.retryPreviews()
+		a.recovery.recent = nil
 		return false
 	}
-	if a.hidden || a.blurred || a.revalidating {
+	if a.hidden || a.revalidating {
 		return false
 	}
 	if !a.interactive() {
 		return k == tcell.KeyEsc || (k == tcell.KeyEnter && a.opts.LoginOnly && a.status.Online)
+	}
+	if k == tcell.KeyF2 || k == tcell.KeyF3 {
+		a.toggleDisplay(k)
+		return false
 	}
 	if k == tcell.KeyF1 || (a.focus == list && k == tcell.KeyRune && ev.Rune() == '?') {
 		a.help, a.helpTop = !a.help, 0
@@ -117,10 +137,18 @@ func (a *app) key(ev *tcell.EventKey) bool {
 		}
 		return false
 	}
+	if a.history.zoom != "" {
+		a.history.imageKey(ev)
+		return false
+	}
 	if a.layout.tooSmall {
 		return false
 	}
 	switch k {
+	case tcell.KeyF4:
+		if a.display.ShowMedia && a.layout.mainWidth > 0 {
+			a.enlarge()
+		}
 	case tcell.KeyCtrlK:
 		if a.focus == findText || a.focus == selectReply {
 			a.newest()
@@ -208,6 +236,37 @@ func (a *app) key(ev *tcell.EventKey) bool {
 		}
 	}
 	return false
+}
+
+func (h *timeline) imageKey(ev *tcell.EventKey) {
+	d := &h.detail
+	switch ev.Key() {
+	case tcell.KeyF4, tcell.KeyEsc, tcell.KeyEnter:
+		h.zoomTo("")
+	case tcell.KeyRune:
+		switch ev.Rune() {
+		case '1', '+', '=':
+			d.setActual(true)
+		case '0', '-':
+			d.setActual(false)
+		}
+	case tcell.KeyPgUp:
+		h.stepImage(-1)
+	case tcell.KeyPgDn:
+		h.stepImage(1)
+	case tcell.KeyLeft, tcell.KeyRight, tcell.KeyUp, tcell.KeyDown:
+		step := 1
+		if ev.Key() == tcell.KeyLeft || ev.Key() == tcell.KeyUp {
+			step = -1
+		}
+		if !d.actual {
+			h.stepImage(step)
+		} else if ev.Key() == tcell.KeyLeft || ev.Key() == tcell.KeyRight {
+			d.pan(step, 0)
+		} else {
+			d.pan(0, step)
+		}
+	}
 }
 
 func (a *app) escape() {
@@ -340,11 +399,31 @@ func (a *app) editKey(ev *tcell.EventKey) {
 }
 
 func (a *app) mouse(ev *tcell.EventMouse) {
-	if !a.visible() || !a.interactive() || a.layout.tooSmall {
+	if !a.active() || !a.interactive() || a.layout.tooSmall {
 		return
 	}
 	x, y := ev.Position()
 	b := ev.Buttons()
+	if a.history.zoom != "" {
+		d := &a.history.detail
+		switch {
+		case b&(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != 0:
+			step := 1
+			if b&(tcell.WheelUp|tcell.WheelLeft) != 0 {
+				step = -1
+			}
+			if !d.actual {
+				a.history.stepImage(step)
+			} else if ev.Modifiers()&tcell.ModShift != 0 || b&(tcell.WheelLeft|tcell.WheelRight) != 0 {
+				d.pan(step, 0)
+			} else {
+				d.pan(0, step)
+			}
+		case b&tcell.Button1 != 0:
+			a.history.zoomTo("")
+		}
+		return
+	}
 	if x < a.layout.sidebar {
 		switch {
 		case b&tcell.WheelUp != 0:
@@ -378,6 +457,13 @@ func (a *app) mouse(ev *tcell.EventMouse) {
 			a.focus = list
 		} else if y >= a.layout.inputY && y < a.p.height-2 {
 			a.open()
+		} else if a.display.ShowMedia {
+			for _, area := range a.history.shown {
+				if image.Pt(x, y).In(area.Rectangle) {
+					a.history.zoomTo(area.id)
+					return
+				}
+			}
 		}
 	}
 }

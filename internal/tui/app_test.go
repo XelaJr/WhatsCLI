@@ -72,6 +72,16 @@ func (f *fake) Send(ctx context.Context, q model.SendRequest) (model.Message, er
 	return model.Message{}, f.sendErr
 }
 func (f *fake) MarkRead(_ context.Context, id string) error { f.reads <- id; return nil }
+func (f *fake) LoadImage(ctx context.Context, m model.Message, size model.ImageSize) (model.ImageData, error) {
+	if m.Media == nil {
+		return model.ImageData{}, model.ErrNotFound
+	}
+	if size == model.FullSize {
+		data, err := (demo.Transport{}).DownloadImage(ctx, m.Media.Download)
+		return model.ImageData{Bytes: data, Size: size}, err
+	}
+	return model.ImageData{Bytes: m.Media.Thumbnail, CanDownload: len(m.Media.Download) > 0}, ctx.Err()
+}
 
 func simulation(t testing.TB, width, height int) tcell.SimulationScreen {
 	t.Helper()
@@ -256,12 +266,12 @@ func TestPasteNeverExecutesShortcuts(t *testing.T) {
 	press(a, tcell.KeyEnter)
 	a.event(tcell.NewEventPaste(true))
 	typeText(a, "hola\r\nmundo\t")
-	press(a, tcell.KeyCtrlC, tcell.KeyCtrlP, tcell.KeyCtrlG, tcell.KeyCtrlR, tcell.KeyEsc)
+	press(a, tcell.KeyCtrlC, tcell.KeyCtrlP, tcell.KeyCtrlG, tcell.KeyCtrlR, tcell.KeyEsc, tcell.KeyF2, tcell.KeyF3)
 	typeText(a, "prueba 👩‍💻")
 	a.event(tcell.NewEventPaste(false))
 	a.draw()
 	const want = "hola\nmundo prueba 👩‍💻"
-	if a.hidden || a.focus != composer || a.draft().value != want || len(f.requests) != 0 {
+	if a.hidden || a.display != (model.Display{}) || a.focus != composer || a.draft().value != want || len(f.requests) != 0 {
 		t.Fatalf("bad paste %q", a.draft().value)
 	}
 	press(a, tcell.KeyEnter)

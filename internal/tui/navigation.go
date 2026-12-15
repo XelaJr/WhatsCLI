@@ -118,7 +118,7 @@ func (a *app) scroll(lines int) {
 	if (lines > 0 && h.scroll == end) || (lines < 0 && h.scroll == 0) {
 		if h.page(lines > 0) {
 			h.loading, h.toTop, h.scroll = true, lines < 0, 0
-			h.items, h.rows, h.bodies = nil, nil, nil
+			h.items, h.rows, h.bodies, h.previews = nil, nil, nil, nil
 			a.want |= messages
 		}
 		return

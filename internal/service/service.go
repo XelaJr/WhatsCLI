@@ -15,6 +15,8 @@ type Index interface {
 	model.Reader
 	Chat(context.Context, string) (model.Chat, error)
 	Message(context.Context, string, string) (model.Message, error)
+	Media(context.Context, model.Message) (model.Media, error)
+	RestoreMedia(context.Context, []model.Message) error
 	Apply(context.Context, model.Batch) error
 	Reserve(context.Context, string, model.Message) (model.Message, bool, error)
 	MarkRead(context.Context, string) error

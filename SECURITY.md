@@ -16,7 +16,17 @@ WhatsCLI es un cliente personal no oficial. Un dispositivo vinculado recibe mens
 
 ## Datos de los chats
 
-Se guardan el texto y metadatos necesarios para identificar el remitente, responder, buscar, ordenar y mostrar los recibos. La aplicación no descarga los archivos multimedia de las conversaciones. Las importaciones de historial procedentes del móvil sí requieren descargas. Sus referencias pendientes se guardan cifradas para poder reanudar la importación.
+Se guardan el texto y los metadatos necesarios para identificar el remitente, responder, buscar, ordenar y mostrar los recibos. Las importaciones de historial procedentes del móvil requieren descargas. Sus referencias pendientes se guardan cifradas para poder reanudar la importación.
+
+Para fotos y stickers, el perfil cifrado conserva la miniatura recibida con el mensaje (hasta 64 KiB) y, cuando están disponibles, los datos necesarios para solicitar el archivo a WhatsApp y comprobarlo. Esto permite activar las vistas previas más tarde. **Con F2 desactivado no se solicitan imágenes ni se decodifican para mostrarlas.** Desactivar F2 cierra el visor, cancela la carga y limpia las vistas previas de la interfaz. Los datos del perfil se conservan.
+
+Al activar F2 solo se cargan imágenes que aparecen en la parte visible del historial. WhatsCLI puede descargar el archivo de WhatsApp si la miniatura falta, está dañada o resulta demasiado pequeña para mostrarla con nitidez en Kitty. Al salir de pantalla se cancela la carga pendiente. En Kitty, abrir una imagen con F4 o un clic solicita el archivo completo si hace falta. Se admiten archivos de hasta 8 MiB, con un máximo de 8192 píxeles por lado y 12 582 912 píxeles en total.
+
+Si faltan tanto la miniatura como la referencia de descarga, la terminal activa puede consultar a tu móvil principal por hasta ocho mensajes visibles del mismo chat a la vez. Es una solicitud técnica entre tus dispositivos. No se envían mensajes a los contactos ni se solicitan páginas de historial. Al desactivar F2 o salir del chat, se cancela la espera y se descartan las respuestas tardías. Una consulta que ya salió del equipo puede llegar al móvil. WhatsCLI verifica los identificadores, el remitente, el tipo, la fecha y la caducidad antes de asociar los datos al mensaje local. La respuesta no crea mensajes ni cambia el texto, el orden o los contadores.
+
+WhatsCLI procesa las descargas en memoria. La interfaz puede reutilizar hasta 8 MiB de archivos que necesitó para generar miniaturas de la página actual. Al cerrar el visor se descarta la imagen ampliada. WhatsCLI envía a Kitty solo los píxeles recodificados, sin los metadatos originales. No abre un visor externo ni escribe el archivo descargado en disco. Las imágenes y los datos de descarga quedan fuera del canal compartido, JSON y MCP. Las descripciones siguen siendo texto del mensaje.
+
+El perfil guarda también el ajuste de privacidad de F3. Por defecto, la conversación se oculta al perder el foco si la terminal comunica ese cambio. Si desactivas la ocultación, cualquiera que vea la ventana podrá leerla y ver las imágenes ya cargadas. El QR mantiene la protección. Ctrl+P oculta la pantalla de forma manual en ambos modos. Estas medidas no bloquean la sesión del sistema ni impiden que una terminal grabe su contenido.
 
 Los mensajes de una sola visualización se representan mediante un aviso. Los temporales con caducidad conocida se filtran al vencer y se purgan. Si el cliente detecta que son temporales y desconoce el plazo, oculta su contenido. Se retienen identificadores mínimos para evitar duplicados, reaparición de mensajes vencidos y reutilización de claves de envío.
 

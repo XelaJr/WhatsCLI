@@ -35,6 +35,7 @@ type Options struct {
 
 type Session struct {
 	API       model.Access
+	Display   model.DisplayStore
 	ReadOnly  bool
 	Remote    bool
 	profile   *vault.Profile
@@ -147,6 +148,7 @@ func (s *Session) open(ctx context.Context, o Options) error {
 			return ErrDatabase
 		}
 	} else {
+		s.Display = s.store
 		s.wa, err = wa.New(ctx, s.store.DB(), core)
 		if err != nil {
 			return ErrAccount

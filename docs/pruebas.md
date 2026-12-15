@@ -45,8 +45,38 @@ Para ampliar la comprobación, ejecuta las pruebas con datos generados y repite 
 ```sh
 go test ./internal/store -run '^$' -fuzz '^FuzzSearch$' -fuzztime=30s
 go test ./internal/tui -run '^$' -fuzz '^FuzzEditor$' -fuzztime=30s
+go test ./internal/tui -run '^$' -fuzz '^FuzzDecodePreview$' -fuzztime=30s
 go test -race -shuffle=on -count=3 ./...
 ```
+
+### Fotos, stickers y foco
+
+1. Ejecuta `whatscli --demo`, abre el chat de Clara y escribe un borrador. Al empezar se ven las etiquetas de foto y sticker.
+2. Pulsa **F2**. Desplázate hacia arriba hasta que aparezca la primera foto de la conversación y vuelve con **Ctrl+Fin**. En Kitty, con color y sin multiplexor, las miniaturas pequeñas ganan detalle automáticamente. Con el faro y el corazón visibles, pulsa **F4** y comprueba que se abre primero el corazón, la imagen más reciente. Pulsa **←** para ver el faro. En Kitty la foto debe indicar **1536 × 1024**. En las terminales de texto debe identificarse la vista previa.
+3. En Kitty, reduce la ventana hasta que la foto aparezca ajustada. Pulsa **1**, recorre el faro con las flechas y vuelve al encuadre completo con **0**. Pasa al sticker con **→** y comprueba que se conserva la transparencia. Pulsa **Esc** para recuperar el borrador. También puedes abrir el sticker con un clic.
+4. Con el visor abierto en una terminal que notifique el foco, cambia de ventana. Comprueba que se vacía la pantalla y que el chat reaparece al volver. Pulsa **F3** y repite la prueba. Ahora la imagen debe quedar visible. **Ctrl+P** debe seguir ocultándolo todo hasta que vuelvas a pulsarlo.
+5. Abre **F1** y cambia ambos ajustes sin cerrar la ayuda. Al volver al chat con las imágenes ocultas, verifica que se mantienen el texto y el borrador. Cierra la demo y comprueba que al volver a abrirla se restauran los valores iniciales.
+
+Las pruebas con la base cifrada comprueban la migración de perfiles anteriores, la llegada posterior de datos de imagen, la persistencia de los dos ajustes y la eliminación de las vistas previas al retirar un mensaje o bloquear el chat. Las pruebas de la interfaz simulan descargas tardías, cambios de chat, redimensionado y modo monocromo. También reconstruyen los píxeles enviados a Kitty, verifican que la imagen gana detalle sin desplazar el texto y comprueban que F4 reutiliza una descarga en curso. Al ocultar la pantalla se interrumpen las transferencias pendientes.
+
+Para comprobar la recuperación desde el móvil sin vincular una cuenta, ejecuta `go test -race ./internal/tui ./internal/wa -run 'Test(PhoneRecovery|RecoverVisibleMedia|RejectedPhoneCopies)'`. Se simulan respuestas para chats individuales y grupos, mensajes fuera de pantalla, copias no disponibles y cambios de privacidad durante la consulta. La demo normal no contacta con el móvil.
+
+Para medir la escritura con las vistas previas ya cargadas se comparan las mismas pulsaciones en una pantalla simulada de 120 × 40. Esta prueba excluye el tiempo de descarga y decodificación.
+
+```sh
+go test ./internal/tui -run '^$' -bench '^BenchmarkTyping' -benchmem -count=5
+```
+
+<details>
+<summary>Origen de las imágenes de prueba</summary>
+
+La [foto](../internal/demo/media/faro-completo.jpg) y el [sticker](../internal/demo/media/corazon-completo.webp) se generaron con la herramienta integrada de generación de imágenes. La demo incluye además las miniaturas del [faro](../internal/demo/media/faro.jpg) y del [corazón](../internal/demo/media/corazon.webp) para reproducir la carga en dos pasos sin usar la red. Se usaron estas instrucciones.
+
+> Foto horizontal 3:2 para la demo de un chat. Faro blanco de bandas rojas, grande y nítido en un acantilado verde sobre el mar azul turquesa, sol bajo en un cielo dorado. Fotografía natural de una excursión, composición sencilla que se reconozca en miniatura. Sin personas, texto ni marcas.
+
+> Sticker cuadrado de chat. Un único corazón rojo vivo, redondeado y ligeramente inclinado con un pequeño brillo blanco a la izquierda y un borde blanco grueso. Forma simple, expresiva y legible a 16 píxeles. Sin texto ni sombra. Fondo realmente transparente.
+
+</details>
 
 ## Medición local
 
@@ -86,7 +116,7 @@ La lectura independiente incluye crear, poblar y cerrar una base de demostració
 - El almacén rechaza una clave incorrecta y conserva el historial, el índice de búsqueda y el estado de los envíos al reabrirse. Se comprueban los permisos, bloqueos y archivos auxiliares de la base. El ejecutable abre un perfil temporal con una frase sintética recibida por una tubería heredada, rechaza otra frase, vuelve a abrir la base con la original y elimina solo los datos de esa prueba.
 - Con dispositivos y eventos simulados se comprueban la reapertura del dispositivo, la reanudación del historial interrumpido, las desconexiones, las restricciones de chats, las citas, la caducidad y la reutilización de claves de envío.
 - La prueba de integración inicia el binario, consulta JSON y verifica la lectura y el envío simulado por MCP y por el canal local del sistema. También comprueba el rechazo de operaciones sin permiso.
-- En una pseudoterminal se comprueba que al pegar varias líneas solo se envía un mensaje tras pulsar Intro y que el teclado no modifica el borrador mientras está oculta la pantalla.
+- En una pseudoterminal se comprueban el pegado de varias líneas, el envío explícito, las vistas previas, el cambio de foco y la ocultación manual. Se verifica que las teclas recibidas sin foco no envíen mensajes.
 - En Linux se comprueba que la espera de un llavero sin respuesta respeta el tiempo límite del comando. En una sesión de escritorio aislada también se verificaron la recuperación de una clave desde el llavero y la cancelación de la frase de paso.
 - Para comprobar el acceso a la red se generó un QR real en una terminal de prueba y se verificó su legibilidad en memoria. Se canceló el proceso sin vincular un teléfono. Esta comprobación queda fuera de las pruebas automáticas.
 

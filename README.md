@@ -33,11 +33,15 @@ Instala el binario nativo en `%LOCALAPPDATA%\Programs\WhatsCLI\whatscli.exe` y a
 
 ## Empezar
 
+**Si vienes de v0.1.0**, cierra las demás instancias de WhatsCLI antes de abrir tu perfil con esta versión. La primera apertura actualiza la base cifrada y conserva el historial. Después de la actualización, v0.1.0 ya no podrá abrir ese perfil. Puedes probar `whatscli --demo` sin modificarlo.
+
 Si ya tienes el ejecutable, abre una terminal y prueba la demo. En Windows puedes usar PowerShell en Windows Terminal. Si estás en la carpeta del ejecutable y aún no está instalado, usa `.\whatscli.exe --demo`. Las conversaciones son ficticias, los envíos se simulan y los datos de la demo se descartan al cerrar.
 
 ```sh
 whatscli --demo
 ```
+
+Abre el chat de Clara y pulsa **F2** para ver la foto y el sticker de ejemplo. **F4** abre el corazón, la imagen más reciente. Pulsa **←** para ver la foto del faro y **Esc** para volver al chat. En Kitty puedes pulsar **1** para verla al 100 % y **0** para volver a encuadrarla. **F1** muestra los atajos y el estado de los ajustes de pantalla.
 
 Para utilizar tu cuenta, abre `whatscli` en una terminal interactiva. En el móvil, entra en **WhatsApp → Dispositivos vinculados → Vincular un dispositivo** y escanea el QR. No lo compartas. Si no cabe, reduce el zoom o amplía la ventana hasta el tamaño que indica la aplicación.
 
@@ -106,10 +110,37 @@ La instalación deja el ejecutable en `~/.local/bin/whatscli`. Si esa carpeta no
 | Ctrl+J | Insertar un salto de línea |
 | Intro mientras escribes | Enviar al destinatario visible |
 | Ctrl+P | Ocultar o volver a mostrar el contenido |
-| F1 | Ver la ayuda completa y el identificador de destino |
+| F1 | Consultar los atajos, los ajustes de pantalla y el identificador de destino |
+| F2 | Mostrar u ocultar las fotos y los stickers del historial |
+| F3 | Activar o desactivar la ocultación automática al perder el foco |
+| F4 | Abrir la última imagen visible. Usa ← → o la rueda para cambiar y Esc para volver |
+| Clic en una foto o sticker | Abrir directamente esa imagen |
+| 1 / 0 en Kitty | Ver al 100 % o ajustar a la ventana. Al 100 %, usa las flechas para moverte por la imagen |
 | Ctrl+C | Cerrar y descartar los borradores |
 
-Al abrir un chat se actualiza el contador local. Las consultas JSON y MCP no lo modifican. Si pierdes el foco, las terminales compatibles ocultan automáticamente la conversación. **Ctrl+P solo oculta la pantalla**. Para dejar el ordenador, bloquéalo. Usa `NO_COLOR=1 whatscli` si prefieres los colores de tu terminal.
+Al abrir un chat se actualiza el contador local. Las consultas JSON y MCP no lo modifican. Usa `NO_COLOR=1 whatscli` si prefieres los colores de tu terminal.
+
+### Fotos y privacidad
+
+Cada perfil empieza con **las imágenes ocultas y la ocultación automática activada**. Puedes cambiar ambos ajustes también desde la ayuda de F1. La ventana principal los recuerda en el perfil cifrado. La demo descarta los cambios al salir.
+
+**F2** muestra u oculta las imágenes y conserva tu posición en la conversación. Al desplazarte, las fotos y los stickers se cargan automáticamente cuando entran en pantalla. WhatsCLI muestra primero la miniatura del mensaje. Si falta o está dañada, puede descargar el archivo de WhatsApp para generar la vista previa.
+
+En **Kitty**, si la miniatura es demasiado pequeña para el espacio que ocupa, WhatsCLI descarga el archivo y mejora la imagen en el chat sin que pulses ninguna tecla. Esto consume datos. Si la imagen sale de pantalla, se cancela la carga pendiente. Si falla la descarga, se conserva la miniatura y se vuelve a intentar cuando la imagen reaparece. También puedes pulsar **Ctrl+L**. En `--offline` solo se muestran las miniaturas locales.
+
+Las versiones anteriores solo guardaban la etiqueta y el pie de foto. Con **F2** activado, si faltan tanto la miniatura como los datos de descarga, deja el mensaje a la vista un momento. WhatsCLI consulta automáticamente a tu **propio móvil** por esos mensajes concretos. Tus contactos no reciben nada. Se necesita conexión y la ventana debe estar activa. Si el móvil devuelve los datos, se guardan en el perfil cifrado y la imagen se carga en el chat.
+
+**Consultando móvil…** indica que la búsqueda está en curso. **Sin copia** significa que el móvil no devolvió datos utilizables. **Móvil sin respuesta** indica que no se pudo completar la consulta. Comprueba la conexión del móvil y pulsa **Ctrl+L** para reintentar sin esperar. La recuperación depende de lo que WhatsApp y tu teléfono aún conserven.
+
+**F4** abre la foto o el sticker más reciente que ves en pantalla. Si estás eligiendo una imagen para responder con **Ctrl+R**, abre la seleccionada. En **Kitty** con `TERM=xterm-kitty`, color activado y sin multiplexor, WhatsCLI solicita la imagen completa al abrirla si todavía no la tiene. El visor muestra las dimensiones del archivo recibido de WhatsApp, que puede estar comprimido. Si solo hay una miniatura, el visor lo indica. Los stickers WebP animados se muestran con el primer fotograma.
+
+La imagen se ajusta a la ventana sin ampliarse por encima de su tamaño real. Si no cabe entera, pulsa **1** para ver un píxel de la foto por cada píxel de pantalla. Usa las **flechas** o la **rueda** para desplazarte, **Mayús + rueda** para moverte en horizontal y **0** para volver a ver la imagen entera. **RePág** y **AvPág** cambian de imagen en ambas vistas.
+
+En las demás terminales, el visor amplía la vista previa con bloques de color o caracteres en modo monocromo. Abrir esa vista no inicia otra descarga.
+
+**F3** decide si la conversación se oculta al cambiar de ventana o pestaña en las terminales que notifican el foco. Si desactivas esa protección, verás «Visible sin foco». El QR de vinculación siempre se oculta al perder el foco. **Ctrl+P** permite ocultar la pantalla manualmente en cualquier momento y hace falta volver a pulsarlo para recuperarla. Para dejar el ordenador, bloquéalo.
+
+En una ventana conectada a otra instancia mediante una sesión compartida, F3 se aplica solo a esa ventana. Las imágenes se ven exclusivamente en la interfaz que abre el perfil.
 
 ## Comandos
 
@@ -154,7 +185,7 @@ MCP ofrece `status`, `list_chats`, `read_messages` y `search_messages`. Solo anu
 
 ## Alcance
 
-Se pueden leer, buscar, enviar y responder mensajes de texto en conversaciones individuales y de grupo ya sincronizadas. La interfaz identifica los adjuntos compatibles y sus descripciones, sin descargar el archivo. No incluye llamadas, reproducción multimedia, envío de archivos ni creación de grupos. Los mensajes de una sola visualización se dejan para el móvil.
+Se pueden leer, buscar, enviar y responder mensajes de texto en conversaciones individuales y de grupo ya sincronizadas. La interfaz identifica los adjuntos y permite ver fotos y stickers compatibles. No incluye llamadas, reproducción de audio o vídeo, envío de archivos ni creación de grupos. Los mensajes de una sola visualización se dejan para el móvil.
 
 Para desvincular este dispositivo y retirar los datos locales usa `whatscli logout --confirm`. Si perdiste el acceso al perfil, retira primero el dispositivo desde el móvil y consulta [la recuperación de un perfil](SECURITY.md#recuperación-y-borrado).
 

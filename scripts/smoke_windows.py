@@ -173,6 +173,12 @@ def run(directory):
                 raise TimeoutError("Demo send was not recorded")
         assert len(hits) == 1 and hits[0]["chat_id"] == ID
         assert hits[0]["text"] == "TerminalAncla\nCafé ñ\n\nPegadoLinea", hits[0]["text"]
+        term.send("\x1bOQ")  # F2
+        term.expect("Ampliar")
+        term.send("\x1bOR")  # F3
+        term.expect("Visible sin foco")
+        term.send("\x1bOQ")
+        term.expect("ocultos")
         term.send("\x03")
         term.wait(0)
     assert not (Path(directory) / "demo" / ".whatscli.lock").exists()
@@ -192,4 +198,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="wc-") as directory:
         os.environ["WHATSCLI_HOME"] = os.environ["TMP"] = os.environ["TEMP"] = directory
         run(directory)
-    print("OK - ConPTY, paste, screen privacy, explicit send, hidden input and Ctrl+C")
+    print("OK - ConPTY, paste, media, screen privacy, explicit send, hidden input and Ctrl+C")

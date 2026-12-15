@@ -123,6 +123,18 @@ func (c *Client) projectWithID(b *model.Batch, evt *events.Message, chat types.J
 		kind, text, m.ReplyTo = "ephemeral", "[Mensaje temporal en el móvil]", ""
 	}
 	m.Kind, m.Text = kind, clipped(text, model.MaxTextBytes)
+	// Decide eligibility only after applying all privacy wrappers. Never
+	// descend into quoted messages or store media from a mutation.
+	if !m.Edited {
+		switch kind {
+		case "image":
+			im := body.GetImageMessage()
+			m.Media = previewSource(im.GetJPEGThumbnail(), im)
+		case "sticker":
+			st := body.GetStickerMessage()
+			m.Media = previewSource(st.GetPngThumbnail(), st)
+		}
+	}
 	if !b.History && !m.Edited {
 		chatInfo := model.Chat{ID: id, Group: chat.Server == types.GroupServer}
 		if !chatInfo.Group {

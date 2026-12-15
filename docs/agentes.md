@@ -31,6 +31,8 @@ Cada `--allow-chat ID` habilita un chat. Puedes repetirlo hasta 32 veces. `--all
 | `search_messages` | `query` y `chat_id`, con paginación opcional | Mensajes que coinciden con todos los prefijos |
 | `send_text` | `chat_id`, `text`, `key`, `confirm` y `reply_to` opcional | ID, destino, instante y estado del envío |
 
+Los mensajes de foto y sticker conservan su tipo y su descripción. Activar F2 en la terminal no cambia los permisos del agente. Las miniaturas, los archivos y sus claves de descarga quedan fuera de JSON, MCP y el canal compartido.
+
 MCP espera los cambios pendientes antes de consultar en línea. Abre `mcp --offline` para leer el último estado local aun sin conexión. El modo sin conexión excluye el envío. El estado `synced` se refiere a los eventos pendientes y los bloques conocidos en ese momento. El móvil puede entregar más cambios después.
 
 Las páginas de MCP tienen 20 elementos por defecto y admiten hasta 50. Pasa `next` como `cursor` en la siguiente llamada, con la misma consulta y chat. Con permisos limitados, los cursores de mensajes son privados de esa instancia MCP. La búsqueda global solo está disponible con `--all-chats`.

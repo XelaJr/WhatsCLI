@@ -109,6 +109,17 @@ func (w *writer) mergeChat(old, target string) error {
 		`UPDATE wc_messages AS dst SET status=max(dst.status,src.status),
 			expires=CASE WHEN src.expires>0 AND (dst.expires=0 OR src.expires<dst.expires)
 				THEN src.expires ELSE dst.expires END` + overlap,
+		// If both histories contain this message, the destination sequence
+		// survives. Preserve a matching preview before the duplicate cascades.
+		`INSERT INTO wc_media(seq,thumbnail,download)
+			SELECT dst.seq,a.thumbnail,a.download FROM wc_messages src
+			JOIN wc_media a ON a.seq=src.seq
+			JOIN wc_messages dst ON dst.jid=?1 AND dst.mid=src.mid
+			WHERE src.jid=?2 AND src.ts=dst.ts AND src.kind=dst.kind
+				AND src.mine=dst.mine AND (src.mine=1 OR src.sender_id=dst.sender_id)
+			ON CONFLICT(seq) DO UPDATE SET
+				thumbnail=coalesce(wc_media.thumbnail,excluded.thumbnail),
+				download=coalesce(wc_media.download,excluded.download)`,
 		"UPDATE OR IGNORE wc_messages SET jid=?1 WHERE jid=?2",
 		"UPDATE wc_sends SET jid=?1 WHERE jid=?2",
 	}

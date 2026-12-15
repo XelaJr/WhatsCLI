@@ -5,6 +5,7 @@ package demo
 import (
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -38,6 +39,34 @@ type thread struct {
 
 const PrimaryChat = "12025550101@s.whatsapp.net"
 
+//go:embed media/faro.jpg
+var lighthouse []byte
+
+//go:embed media/corazon.webp
+var heart []byte
+
+//go:embed media/faro-completo.jpg
+var fullLighthouse []byte
+
+//go:embed media/corazon-completo.webp
+var fullHeart []byte
+
+// Keep the full-size fixtures out of the index. The demo follows the same
+// two-stage loading path as a linked profile without touching the network.
+func (Transport) DownloadImage(ctx context.Context, ref []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch string(ref) {
+	case "demo:faro":
+		return fullLighthouse, nil
+	case "demo:corazon":
+		return fullHeart, nil
+	default:
+		return nil, model.ErrNotFound
+	}
+}
+
 func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
 	const minute = time.Minute
 	const hour = time.Hour
@@ -70,16 +99,16 @@ func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
 			"¿A qué hora sale el tren?",
 			">Hay uno a las 8:42 y otro a las 9:15.",
 			"El primero. Luego se llena el paseo.",
-			">Hecho. ¿Llevo algo para comer?",
-			"Yo me encargo de los bocatas.",
-			">Entonces llevo café y fruta.",
-			"Y la cámara, que el sábado dan sol ☀️",
+			">Hecho. ¿Llevo algo de fruta y el café?",
+			"Sí, yo llevo los bocatas.",
+			"[Foto] Mira cómo se ve el faro al atardecer.",
+			">[Sticker]",
 			"¿Quedamos a las 8:30 debajo del reloj?",
 		}},
 		{"Diego Soto", 18 * minute, 0, []string{"¿Tienes el libro que te dejé?", ">Sí, te lo llevo el jueves.", "Genial, gracias."}},
 		{"Inés Martín", 43 * minute, 1, []string{">¿Llegaste bien?", "¡Sí! Acabo de entrar en casa."}},
 		{"Leo", 2 * hour, 0, []string{"¿Te apuntas a correr mañana?", ">Esta vez paso, tengo fisio."}},
-		{"Marta Gil", 4 * hour, 0, []string{">¿Qué tal ha salido?", "[Foto] El primer pan de la temporada"}},
+		{"Marta Gil", 4 * hour, 0, []string{">¿Qué tal ha salido?", "¡El primer pan de la temporada ha quedado genial!"}},
 		{"Nico Ramos", 8 * hour, 0, []string{"Ya tengo las entradas.", ">Te debo una."}},
 		{"Paula Costa", 25 * hour, 0, []string{"Te mando la receta esta noche."}},
 		{"Andrés Ruiz", 30 * hour, 0, []string{"[Audio] 0:27"}},
@@ -89,7 +118,7 @@ func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
 	groups := []thread{
 		{"Club de montaña", 9 * minute, 3, []string{"El refugio abre en enero.", "Quedan seis plazas para la travesía.", "Llevo el mapa en papel.", "¿Quién se apunta?"}},
 		{"Cena del viernes", 35 * minute, 0, []string{"Reservado para ocho.", ">¿A las nueve?", "A las nueve y media."}},
-		{"Familia", hour, 1, []string{"[Foto] Ya han florecido los almendros"}},
+		{"Familia", hour, 1, []string{"Ya han florecido los almendros", "[Sticker]"}},
 		{"La videoteca", 5 * hour, 0, []string{"Esta semana toca un clásico.", "Voto por cine de aventuras."}},
 		{"Huerto urbano", 27 * hour, 0, []string{"He dejado las llaves en la caja."}},
 		{"Vuelta en bici", 71 * hour, 0, []string{"Salimos del parque a las diez."}},
@@ -119,6 +148,11 @@ func Seed(ctx context.Context, sink model.Sink, now time.Time) error {
 			}
 			if strings.HasPrefix(content, "[Foto]") {
 				m.Kind = "image"
+				m.Media = &model.Media{Thumbnail: lighthouse, Download: []byte("demo:faro")}
+			}
+			if content == "[Sticker]" {
+				m.Kind = "sticker"
+				m.Media = &model.Media{Thumbnail: heart, Download: []byte("demo:corazon")}
 			}
 			if strings.HasPrefix(content, "[Audio]") {
 				m.Kind = "audio"

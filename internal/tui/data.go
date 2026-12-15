@@ -146,6 +146,9 @@ func (a *app) apply(s snapshot) {
 			}
 		}
 	}
+	if !a.status.Synced && s.status.Synced {
+		a.history.retryPreviews()
+	}
 	a.status = s.status
 	if a.opts.LoginOnly {
 		a.revalidating = false
@@ -273,7 +276,7 @@ func (a *app) setChats(chats [2]model.Chats) {
 }
 
 func (a *app) markVisible() {
-	if a.opts.ReadOnly || !a.interactive() || !a.visible() || a.focus != composer || a.marking != "" || a.markFailed == a.selected.ID ||
+	if a.opts.ReadOnly || !a.interactive() || !a.chatActive() || a.focus != composer || a.marking != "" || a.markFailed == a.selected.ID ||
 		a.layout.tooSmall || a.selected.ID == "" || a.selected.Unread < 1 ||
 		a.history.loading || a.history.search.value != "" || a.history.scroll > 0 ||
 		a.history.current() != "" || len(a.history.items) == 0 {
@@ -353,7 +356,7 @@ type sendResult struct {
 const syncingNotice = "Sincronizando. Conservamos tu borrador."
 
 func (a *app) send() {
-	if a.opts.ReadOnly || !a.visible() || a.focus != composer || a.selected.ID == "" || !a.interactive() || a.layout.tooSmall {
+	if a.opts.ReadOnly || !a.chatActive() || a.focus != composer || a.selected.ID == "" || !a.interactive() || a.layout.tooSmall {
 		return
 	}
 	d := a.draft()

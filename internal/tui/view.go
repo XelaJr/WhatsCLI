@@ -13,35 +13,13 @@ type section struct {
 }
 
 type layout struct {
-	tooSmall                     bool
+	tooSmall, media              bool
 	sidebar, mainX, mainWidth    int
 	bodyRows, inputY, inputWidth int
 	sections                     [2]section
 }
 
-var (
-	sectionTitles = [2]string{"Chats", "Grupos"}
-
-	footerCommon   = [5]string{"^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerListFull = [...]string{"↑↓ Elegir", "Intro Abrir", "/ Buscar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerListMed  = [...]string{"↑↓ Elegir", "Intro Abrir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerListSm   = [...]string{"↑↓ Elegir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-
-	footerCompFull = [...]string{"Intro Enviar", "Esc Volver", "^R Responder", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerCompMed  = [...]string{"Intro Enviar", "Esc Volver", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerCompSm   = [...]string{"Intro Enviar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-
-	footerROFull = [...]string{"↑↓ Desplazar", "Esc Volver", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerROSm   = [...]string{"↑↓ Desplazar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-
-	footerChatFull = [...]string{"↑↓ Elegir", "Intro Abrir", "Esc Limpiar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerChatMed  = [...]string{"↑↓ Elegir", "Intro Abrir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerChatSm   = [...]string{"↑↓ Elegir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-
-	footerReplyFull = [...]string{"↑↓ Elegir", "Intro Responder", "Esc Cancelar", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerReplyMed  = [...]string{"↑↓ Elegir", "Intro Responder", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-	footerReplySm   = [...]string{"↑↓ Elegir", "^P Ocultar", "F1 Ayuda", "^C Salir", "^F Mensajes", "^G Chats/grupos"}
-)
+var sectionTitles = [2]string{"Chats", "Grupos"}
 
 func (a *app) draw() {
 	p := a.p
@@ -51,10 +29,10 @@ func (a *app) draw() {
 	switch {
 	case a.hidden:
 		p.center(h/2, "Ctrl+P para volver", p.muted)
-	case a.blurred:
+	case a.blurred && a.maskOnBlur():
 		// On focus-aware terminals, leave the inactive pane empty.
 	case a.revalidating:
-		if a.notice != "" {
+		if a.notice != "" && a.noticeStyle == p.warning {
 			p.center(h/2, a.notice, p.warning)
 		} else {
 			p.center(h/2, "Actualizando…", p.muted)
@@ -69,10 +47,18 @@ func (a *app) draw() {
 	case a.layout.tooSmall:
 		p.center(h/2, "Amplía a 32 × 11", p.muted)
 	default:
-		a.drawClient(time.Now())
+		now := time.Now()
+		if !a.drawZoom(now) {
+			a.drawClient(now)
+		}
+	}
+	if a.blurred {
+		p.cursorX, p.cursorY = -1, -1
 	}
 	p.show(a.sync)
 	a.sync = false
+	a.loadVisiblePreview()
+	a.scheduleRecovery()
 }
 
 func (a *app) drawClient(now time.Time) {
@@ -99,11 +85,15 @@ func (a *app) drawClient(now time.Time) {
 	}
 	if l.sidebar > 0 {
 		a.drawSidebar(todayStart, todayEnd, yestStart)
+		if l.mainWidth == 0 && a.display.KeepVisible {
+			p.put(2, 1, 18, " Visible sin foco ", p.warning)
+		}
 	}
 	if l.mainWidth > 0 {
 		a.drawHeader()
 		a.drawComposer(now)
 		a.drawHistory(now, todayStart, todayEnd, yestStart)
+		a.scrollHint(l.mainX, 2+l.bodyRows, l.mainWidth, p.accent)
 	}
 	a.drawFooter()
 }
@@ -373,7 +363,6 @@ func (a *app) drawComposer(now time.Time) {
 	if l.sidebar > 0 {
 		p.putRune(l.sidebar, rule, '├', p.line)
 	}
-	a.scrollHint(l.mainX, rule, l.mainWidth, p.accent)
 	y := l.inputY
 	if a.focus == findText {
 		p.put(x, y, 2, "/ ", p.accent)
@@ -409,88 +398,107 @@ func (a *app) drawFooter() {
 	p := a.p
 	y := p.height - 1
 	if a.notice != "" {
-		p.put(1, y, p.width-2, elide(a.notice, p.width-2), p.warning)
+		p.put(1, y, p.width-2, elide(a.notice, p.width-2), a.noticeStyle)
 		return
 	}
 	if a.status.State == "error" && a.status.Detail != "" {
 		p.put(1, y, p.width-2, elide(plain(a.status.Detail, false), p.width-2), p.warning)
 		return
 	}
+	// Leave room for privacy and help even when the contextual shortcuts
+	// change. Compose the rest in place, without allocating per frame.
 	var actions []string
-	switch a.focus {
-	case list:
-		switch {
-		case p.width < 45:
-			actions = footerListSm[:]
-		case p.width < 70:
-			actions = footerListMed[:]
-		default:
-			actions = footerListFull[:]
-		}
-	case composer:
-		if a.opts.ReadOnly {
-			if p.width < 45 {
-				actions = footerROSm[:]
-			} else {
-				actions = footerROFull[:]
-			}
-		} else {
-			switch {
-			case p.width < 45:
-				actions = footerCompSm[:]
-			case p.width < 70:
-				actions = footerCompMed[:]
-			default:
-				actions = footerCompFull[:]
-			}
-		}
-	case findChat:
-		switch {
-		case p.width < 45:
-			actions = footerChatSm[:]
-		case p.width < 70:
-			actions = footerChatMed[:]
-		default:
-			actions = footerChatFull[:]
-		}
-	case findText:
-		if p.width < 45 {
-			actions = footerROSm[:]
-		} else {
-			actions = footerROFull[:]
-		}
-	case selectReply:
-		switch {
-		case p.width < 45:
-			actions = footerReplySm[:]
-		case p.width < 70:
-			actions = footerReplyMed[:]
-		default:
-			actions = footerReplyFull[:]
-		}
+	switch {
+	case a.focus == list:
+		actions = []string{"↑↓ Elegir", "Intro Abrir", "/ Buscar"}
+	case a.focus == findChat:
+		actions = []string{"↑↓ Elegir", "Intro Abrir", "Esc Limpiar"}
+	case a.focus == selectReply:
+		actions = []string{"↑↓ Elegir", "Intro Responder", "Esc Cancelar"}
+	case a.focus == findText || a.opts.ReadOnly:
+		actions = []string{"↑↓ Desplazar", "Esc Volver"}
 	default:
-		actions = footerCommon[:]
+		actions = []string{"Intro Enviar", "Esc Volver", "^R Responder"}
 	}
-	p.hints(y, actions...)
+	if p.width < 80 {
+		// Two-column gaps on compact screens. Keep the three common
+		// shortcuts reachable even in the narrowest conversation.
+		room := p.width - 1 - len("^P Ocultar  F1 Ayuda  ^C Salir")
+		for i, action := range actions {
+			room -= cells(action) + 2
+			if room < 0 {
+				actions = actions[:i]
+				break
+			}
+		}
+	}
+	x := p.hintsFrom(1, y, actions...)
+	x = p.hintsFrom(x, y, "^P Ocultar", "F1 Ayuda", "^C Salir")
+	if a.previews.source != nil && !a.layout.media {
+		x = p.hintsFrom(x, y, "F2 Fotos")
+	}
+	privacy := "F3 Privacidad"
+	if x+13 > p.width {
+		privacy = "F3 Foco"
+	}
+	p.hintsFrom(x, y, privacy, "^F Mensajes", "^G Chats/grupos")
 }
 
 func (a *app) drawHelp() {
 	p := a.p
-	type hint struct{ key, action string }
+	type hint struct {
+		key, action string
+		indent      int
+	}
 	var lines []hint
 	width := min(66, p.width-2)
+	keyWidth := 14
+	privacy := "Ocultar al perder el foco"
+	enlarge := "Ampliar la última imagen visible · ← → para cambiar"
+	if width < 44 {
+		keyWidth = 3
+		privacy = "Ocultar sin foco"
+		enlarge = "Ampliar la última imagen"
+	}
 	add := func(key, action string) {
-		space := width
+		indent := 0
 		if key != "" {
-			space -= 14
+			indent = keyWidth
 		}
-		for _, part := range wrap(action, space) {
-			lines = append(lines, hint{key, part.text})
+		for _, part := range wrap(action, width-indent) {
+			lines = append(lines, hint{key, part.text, indent})
 			if key != "" {
 				key = " "
 			}
 		}
 	}
+	if a.previews.source == nil {
+		add("F2", "Fotos y stickers en la ventana principal")
+	} else if a.display.ShowMedia {
+		add("F2", "Fotos y stickers · Visibles")
+	} else {
+		add("F2", "Fotos y stickers · Ocultos")
+	}
+	if a.display.KeepVisible {
+		add("F3", privacy+" · No")
+	} else {
+		add("F3", privacy+" · Sí")
+	}
+	if a.previews.source != nil {
+		add("F4", enlarge)
+		if _, ok := a.api.(model.MediaRecovery); ok && !a.opts.ReadOnly && !a.status.Demo {
+			add("", "Con F2 activo, se consulta a tu móvil si faltan los datos de una foto o sticker en pantalla.")
+		}
+		if width >= 44 {
+			add("Clic", "Abrir una foto o un sticker en concreto")
+		}
+		if p.graphics != nil {
+			add("1", "Ver al 100 % · Mover con las flechas")
+			add("0", "Ajustar a la ventana")
+		}
+	}
+	keyWidth = 14
+	add("", "")
 	add("↑ ↓ o j k", "Elegir conversación")
 	add("Ctrl+G", "Alternar chats y grupos")
 	add("Intro o Tab", "Abrir el chat")
@@ -507,7 +515,7 @@ func (a *app) drawHelp() {
 	}
 	add("Esc", "Cancelar la acción o volver a la lista")
 	add("Ctrl+P", "Ocultar o mostrar la pantalla")
-	add("Ctrl+L", "Actualizar los datos y redibujar")
+	add("Ctrl+L", "Actualizar y reintentar las imágenes visibles")
 	if a.opts.ReadOnly {
 		add("Ctrl+C", "Salir")
 		add("", "Solo lectura. Se conservan los contadores de mensajes.")
@@ -525,15 +533,23 @@ func (a *app) drawHelp() {
 	a.helpTop = max(0, min(a.helpTop, len(lines)-n))
 	x := max(1, (p.width-width)/2)
 	y := max(1, (p.height-min(n, len(lines))-3)/2)
-	status := fmt.Sprintf("WhatsCLI %s   ·   Teclado", plain(a.opts.Version, false))
+	status := fmt.Sprintf("WhatsCLI %s   ·   Teclado y pantalla", plain(a.opts.Version, false))
+	if cells(status) > width {
+		status = "WhatsCLI · Teclado y pantalla"
+	}
 	p.put(x, y-1, width, status, p.accent)
 	for i, entry := range lines[a.helpTop:min(len(lines), a.helpTop+n)] {
-		left := x
+		left := x + entry.indent
 		if entry.key != "" {
 			p.put(x, y+1+i, 13, entry.key, p.name)
-			left += 14
 		}
-		p.put(left, y+1+i, x+width-left, entry.action, p.text)
+		style := p.text
+		if entry.key == "F2" && a.display.ShowMedia {
+			style = p.accent
+		} else if entry.key == "F3" && a.display.KeepVisible {
+			style = p.warning
+		}
+		p.put(left, y+1+i, x+width-left, entry.action, style)
 	}
 	p.hints(p.height-1, "Esc Volver", "↑↓ Desplazar", "^P Ocultar", "^C Salir")
 }

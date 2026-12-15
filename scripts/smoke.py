@@ -88,6 +88,15 @@ def cli(base, *args, text="", expected=0):
     return record["data" if expected == 0 else "error"]
 
 
+def check_text_only(page):
+    """Image messages expose the normal message fields on every public API."""
+    items = [m for m in page["items"] if m["kind"] in ("image", "sticker")]
+    assert {m["kind"] for m in items} == {"image", "sticker"}
+    allowed = {"id", "chat_id", "sender_id", "sender", "kind", "text", "status",
+               "reply_to", "timestamp", "expires_at", "from_me", "edited"}
+    assert all(m.keys() <= allowed and len(m["text"]) < 128 for m in items)
+
+
 def mcp(base, writable):
     args = ["mcp", "--allow-chat", ID]
     if writable:
@@ -128,6 +137,7 @@ def mcp(base, writable):
         assert len(page["items"]) == 1
         earlier = call("read_messages", chat_id=ID, limit=1, cursor=page["next"])
         assert earlier["structuredContent"]["items"][0]["id"] != page["items"][0]["id"]
+        check_text_only(call("read_messages", chat_id=ID, limit=3)["structuredContent"])
         if writable:
             payload = dict(chat_id=ID, text="Comprobación de escritorio", key="integration-key")
             assert call("send_text", **payload, confirm=False)["isError"]
@@ -224,11 +234,13 @@ def main():
             os.environ["TMP"] = os.environ["TEMP"] = directory
         base = [BINARY, "--demo", "--data-dir", directory]
         assert cli(base, "status")["demo"]
+        check_text_only(cli(base, "messages", ID, "--limit", "3"))
         for write in (False, True):
             with process(base, "serve", *(["--share-send"] if write else [])) as host:
                 assert b"Demo" in read_line(host.stderr)
                 assert b"Ctrl+C" in read_line(host.stderr)
                 assert cli(base, "chats", "--limit", "1")["items"][0]["id"] == ID
+                check_text_only(cli(base, "messages", ID, "--limit", "3"))
                 assert cli(base, "send", "--to", ID, "--stdin", text="demo")["dry_run"]
                 if not write:
                     denied = cli(base, "send", "--to", ID, "--stdin", "--confirm",
