@@ -102,6 +102,36 @@ func TestSelectionVerticalWrappingAndEscape(t *testing.T) {
 	expectSelection(t, a, a.draft().value)
 }
 
+func TestReplacementCanJoinGraphemesAcrossSelection(t *testing.T) {
+	a, _, _ := fixture(t, 96, 24)
+	press(a, tcell.KeyEnter)
+	d := a.draft()
+	for _, tt := range []struct{ left, removed, right, paste string }{
+		{"🇪", "x", "🇸", ""},
+		{"e", "\n", "\u0301", ""},
+		{"👩", "texto", "💻", "\u200d"},
+	} {
+		a.insert("[" + tt.left + tt.removed + tt.right + "]")
+		start := 1 + len(tt.left)
+		d.selectRange(start, start+len(tt.removed))
+		if tt.paste == "" {
+			press(a, tcell.KeyDelete)
+		} else {
+			press(a, tcell.KeyCtrlV)
+			clipboardEvent(a, tt.paste)
+		}
+		want := "[" + tt.left + tt.paste + tt.right + "]"
+		if d.value != want || d.pos != len(want)-1 || d.selecting {
+			t.Fatalf("caret inside joined grapheme in %q at %d", d.value, d.pos)
+		}
+		press(a, tcell.KeyBackspace)
+		if d.value != "[]" || d.pos != 1 {
+			t.Fatalf("backspace split a joined grapheme: %q", d.value)
+		}
+		press(a, tcell.KeyCtrlU)
+	}
+}
+
 func TestDragComposerAndSearchFields(t *testing.T) {
 	a, s, _ := fixture(t, 102, 24)
 	press(a, tcell.KeyEnter)
@@ -292,6 +322,20 @@ func FuzzSelection(f *testing.F) {
 			t.Fatalf("invalid previous word at %d in %q", e.pos, text)
 		}
 	})
+}
+
+// Measure ordinary input independently of the simulated screen's Show.
+func BenchmarkEditorInput(b *testing.B) {
+	a, _, _ := fixture(b, 120, 40)
+	press(a, tcell.KeyEnter)
+	a.insert("Escribiendo una frase")
+	input := tcell.NewEventKey(tcell.KeyRune, 's', 0)
+	erase := tcell.NewEventKey(tcell.KeyBackspace2, 0, 0)
+	b.ReportAllocs()
+	for b.Loop() {
+		a.event(input)
+		a.event(erase)
+	}
 }
 
 func BenchmarkSelectAndReplace(b *testing.B) {

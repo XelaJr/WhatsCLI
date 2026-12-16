@@ -418,14 +418,6 @@ func (e *editor) moveTo(pos int, extend bool) {
 	e.selectRange(e.anchor, pos)
 }
 
-func (e *editor) deleteSelection() bool {
-	if !e.selecting {
-		return false
-	}
-	e.erase(e.bounds())
-	return true
-}
-
 func (e *editor) insert(s string, limit int) bool {
 	start, end := e.bounds()
 	if len(s) > limit-len(e.value)+(end-start) {
@@ -436,8 +428,18 @@ func (e *editor) insert(s string, limit int) bool {
 }
 
 func (e *editor) replace(start, end int, s string) {
-	e.value = e.value[:start] + s + e.value[end:]
 	e.pos, e.selecting, e.left = start+len(s), false, 0
+	// Typing and backspacing at the end never need a suffix or a
+	// grapheme-boundary scan. This also covers replacing the whole field.
+	if end == len(e.value) {
+		if s == "" && start > 0 {
+			e.value = e.value[:start]
+		} else {
+			e.value = e.value[:start] + s
+		}
+		return
+	}
+	e.value = e.value[:start] + s + e.value[end:]
 	// Either insertion or deletion can join two adjacent clusters.
 	if e.pos > 0 && e.pos < len(e.value) {
 		if e.value[e.pos-1] < utf8.RuneSelf && e.value[e.pos] < utf8.RuneSelf &&

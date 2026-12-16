@@ -597,6 +597,10 @@ func (a *app) drawDraft(d *draft, lines []line, count, col, row int) {
 		return
 	}
 	for i, ln := range lines[start : start+count] {
+		if lo == hi {
+			p.put(x+2, y+i, l.inputWidth+1, ln.text, p.text)
+			continue
+		}
 		next := start + i + 1
 		gap := next < len(lines) && lines[next].start > ln.start+len(ln.text)
 		p.putLine(x+2, y+i, l.inputWidth+1, ln, p.text, lo, hi, gap)

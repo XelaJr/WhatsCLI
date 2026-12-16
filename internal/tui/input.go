@@ -435,12 +435,7 @@ func (a *app) insert(text string) {
 }
 
 func (a *app) editKey(ev *tcell.EventKey) {
-	e, _ := a.editor()
-	if e == nil {
-		return
-	}
-	before := e.value
-	shift := ev.Modifiers()&tcell.ModShift != 0
+	// insert resolves the editor and its byte limit itself.
 	switch ev.Key() {
 	case tcell.KeyRune:
 		a.insert(string(ev.Rune()))
@@ -450,13 +445,24 @@ func (a *app) editKey(ev *tcell.EventKey) {
 			a.insert("\n")
 		}
 		return
-	case tcell.KeyBackspace, tcell.KeyBackspace2:
-		if !e.deleteSelection() {
-			e.erase(e.before(e.pos), e.pos)
-		}
-	case tcell.KeyDelete:
-		if !e.deleteSelection() {
+	}
+	e, _ := a.editor()
+	if e == nil {
+		return
+	}
+	before := e.value
+	shift := ev.Modifiers()&tcell.ModShift != 0
+	switch ev.Key() {
+	case tcell.KeyBackspace, tcell.KeyBackspace2, tcell.KeyDelete, tcell.KeyCtrlW:
+		switch {
+		case e.selecting:
+			e.erase(e.bounds())
+		case ev.Key() == tcell.KeyDelete:
 			e.erase(e.pos, e.after(e.pos))
+		case ev.Key() == tcell.KeyCtrlW:
+			e.eraseWord()
+		default:
+			e.erase(e.before(e.pos), e.pos)
 		}
 	case tcell.KeyLeft, tcell.KeyRight:
 		e.horizontal(ev.Key() == tcell.KeyRight, shift, ev.Modifiers()&tcell.ModCtrl != 0)
@@ -466,10 +472,6 @@ func (a *app) editKey(ev *tcell.EventKey) {
 		e.moveTo(len(e.value), shift)
 	case tcell.KeyCtrlU:
 		*e = editor{}
-	case tcell.KeyCtrlW:
-		if !e.deleteSelection() {
-			e.eraseWord()
-		}
 	}
 	if before != e.value {
 		a.edited()
