@@ -17,20 +17,19 @@ const (
 
 // writeScope describes which cache domains a committed Store write invalidated.
 type writeScope struct {
-	all          bool
-	meta         bool
-	expiry       bool
-	chatsList    bool
-	allChats     bool
-	allMessages  bool
-	globalSearch bool
-	chatJIDs     map[string]struct{}
-	msgJIDs      map[string]struct{}
+	all         bool
+	meta        bool
+	expiry      bool
+	chatsList   bool
+	allChats    bool
+	allMessages bool
+	chatJIDs    map[string]struct{}
+	msgJIDs     map[string]struct{}
 }
 
 func (s *writeScope) isEmpty() bool {
 	return !s.all && !s.meta && !s.expiry && !s.chatsList &&
-		!s.allChats && !s.allMessages && !s.globalSearch &&
+		!s.allChats && !s.allMessages &&
 		len(s.chatJIDs) == 0 && len(s.msgJIDs) == 0
 }
 
@@ -41,7 +40,7 @@ func (s *writeScope) touchesChat() bool {
 	return s.all || s.meta || s.allChats || len(s.chatJIDs) > 0
 }
 func (s *writeScope) touchesMessages() bool {
-	return s.all || s.meta || s.allMessages || s.globalSearch || len(s.msgJIDs) > 0
+	return s.all || s.meta || s.allMessages || len(s.msgJIDs) > 0
 }
 
 func (s *writeScope) addChatJID(jid string) {
@@ -329,8 +328,7 @@ type chatEntry struct {
 }
 
 type storeCache struct {
-	epoch     *cacheEpoch
-	populated atomic.Bool
+	epoch *cacheEpoch
 
 	mu         sync.RWMutex
 	extGen     uint64
@@ -369,7 +367,6 @@ func (c *storeCache) resetLocked(ext uint64) {
 	c.chats.clear()
 	c.chat.clear()
 	c.messages.clear()
-	c.populated.Store(false)
 }
 
 func (c *storeCache) ensureExtLocked(ext uint64) {
@@ -379,9 +376,8 @@ func (c *storeCache) ensureExtLocked(ext uint64) {
 }
 
 func (c *storeCache) invalidate(scope *writeScope) {
-	if scope.isEmpty() || !c.populated.Load() {
-		return
-	}
+	// Even an empty cache may have a first insertion in flight that already
+	// validated its epoch. Serialize with it before deciding what to remove.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if scope.all {
@@ -406,10 +402,11 @@ func (c *storeCache) invalidate(scope *writeScope) {
 		}
 		if scope.allMessages {
 			c.messages.clear()
-		} else if scope.globalSearch || len(scope.msgJIDs) > 0 {
+		} else if len(scope.msgJIDs) > 0 {
 			c.messages.deleteFunc(func(q model.MessageQuery) bool {
 				if q.ChatID == "" {
-					return scope.globalSearch
+					// Global results also cache delivery status and media availability.
+					return true
 				}
 				_, hit := scope.msgJIDs[q.ChatID]
 				return hit
@@ -442,7 +439,6 @@ func (c *storeCache) setDisplay(dispGen, ext uint64, d model.Display) {
 		c.ensureExtLocked(ext)
 		c.display = d
 		c.hasDisplay = true
-		c.populated.Store(true)
 	}
 	c.mu.Unlock()
 }
@@ -453,7 +449,6 @@ func (c *storeCache) setDisplayOnWrite(d model.Display) {
 	c.ensureExtLocked(ext)
 	c.display = d
 	c.hasDisplay = true
-	c.populated.Store(true)
 	c.mu.Unlock()
 }
 
@@ -480,7 +475,6 @@ func (c *storeCache) setNextExpiry(expGen, ext uint64, when int64) {
 		c.ensureExtLocked(ext)
 		c.nextExpiry = when
 		c.hasExpiry = true
-		c.populated.Store(true)
 	}
 	c.mu.Unlock()
 }
@@ -504,7 +498,6 @@ func (c *storeCache) setMeta(metaGen, ext uint64, m *chatMeta) {
 	if c.epoch.validMeta(metaGen, ext) {
 		c.ensureExtLocked(ext)
 		c.meta = m
-		c.populated.Store(true)
 	}
 	c.mu.Unlock()
 }
@@ -534,7 +527,6 @@ func (c *storeCache) putChats(chatsGen, expGen, ext uint64, q model.ChatQuery, r
 	if c.epoch.validChats(chatsGen, expGen, ext) {
 		c.ensureExtLocked(ext)
 		c.chats.put(q, stored)
-		c.populated.Store(true)
 	}
 	c.mu.Unlock()
 }
@@ -566,7 +558,6 @@ func (c *storeCache) putChat(chatGen, metaGen, expGen, ext uint64, canonID strin
 	if c.epoch.validChat(chatGen, metaGen, expGen, ext) {
 		c.ensureExtLocked(ext)
 		c.chat.put(canonID, stored)
-		c.populated.Store(true)
 	}
 	c.mu.Unlock()
 }
@@ -600,7 +591,6 @@ func (c *storeCache) putMessages(msgGen, metaGen, expGen, ext uint64, q model.Me
 	if c.epoch.validMessages(msgGen, metaGen, expGen, ext) {
 		c.ensureExtLocked(ext)
 		c.messages.put(q, stored)
-		c.populated.Store(true)
 	}
 	c.mu.Unlock()
 }

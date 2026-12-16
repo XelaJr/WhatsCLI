@@ -900,10 +900,19 @@ func (s *Store) messagesCold(
 		return result, nil
 	}
 
+	// Keep the probes and their results on one read snapshot. A concurrent
+	// edit can change the matched body, and Clear reuses sequence numbers
+	// for a different account. Only uncached searches span multiple reads.
+	tx, err := s.reader().BeginTx(ctx, nil)
+	if err != nil {
+		return model.Messages{}, err
+	}
+	defer tx.Rollback()
+
 	// Adaptive search: for ASCII-folded terms, scan a bounded newest-first 3-column
 	// window before invoking FTS4, then hydrate only matching seqs.
 	if allASCIIAlnum(words) {
-		res, done, curTS, curSeq, matchTS, matchSeq, err := s.searchWindowScan(ctx, cols, useFastCols, saved, hasCursor, limit, ts, seq, jid, words)
+		res, done, curTS, curSeq, matchTS, matchSeq, err := searchWindowScan(ctx, tx, cols, useFastCols, saved, hasCursor, limit, ts, seq, jid, words)
 		if err != nil {
 			return model.Messages{}, err
 		}
@@ -913,7 +922,7 @@ func (s *Store) messagesCold(
 		}
 		if curSeq > 0 {
 			// Continue with FTS4 strictly older than the scanned window.
-			if err := s.appendMessagesFTS(ctx, cols, useFastCols, saved, &res, limit, true, curTS, curSeq, matchTS, matchSeq, jid, match); err != nil {
+			if err := appendMessagesFTS(ctx, tx, cols, useFastCols, saved, &res, limit, true, curTS, curSeq, matchTS, matchSeq, jid, match); err != nil {
 				return model.Messages{}, err
 			}
 			slices.Reverse(res.Items)
@@ -922,7 +931,7 @@ func (s *Store) messagesCold(
 	}
 
 	res := model.Messages{Items: make([]model.Message, 0, limit)}
-	if err := s.appendMessagesFTS(ctx, cols, useFastCols, saved, &res, limit, hasCursor, ts, seq, ts, seq, jid, match); err != nil {
+	if err := appendMessagesFTS(ctx, tx, cols, useFastCols, saved, &res, limit, hasCursor, ts, seq, ts, seq, jid, match); err != nil {
 		return model.Messages{}, err
 	}
 	slices.Reverse(res.Items)
@@ -932,8 +941,8 @@ func (s *Store) messagesCold(
 // searchWindowScan scans newest-first 3-column chunks (seq, ts, body) and
 // filters in Go using exact unicode61 Latin-1 prefix rules, hydrating only
 // matching seqs via a single bucketed IN (...) query.
-func (s *Store) searchWindowScan(
-	ctx context.Context, cols string, useFastCols bool, saved map[string]string,
+func searchWindowScan(
+	ctx context.Context, tx *sql.Tx, cols string, useFastCols bool, saved map[string]string,
 	hasCursor bool, limit int, ts, seq int64, jid string, words []string,
 ) (res model.Messages, done bool, lastTS, lastSeq, matchTS, matchSeq int64, err error) {
 	curHas := hasCursor
@@ -969,7 +978,7 @@ func (s *Store) searchWindowScan(
 		}
 		stmt += " ORDER BY m.ts DESC,m.seq DESC LIMIT ?"
 		args = append(args, win)
-		rows, qerr := s.reader().QueryContext(bgCtx, stmt, args...)
+		rows, qerr := tx.QueryContext(bgCtx, stmt, args...)
 		if qerr != nil {
 			return model.Messages{}, false, 0, 0, 0, 0, qerr
 		}
@@ -1033,7 +1042,7 @@ func (s *Store) searchWindowScan(
 	if len(matchedSeqs) == 0 {
 		return res, done, curTS, curSeq, matchTS, matchSeq, nil
 	}
-	if err := s.hydrateMatchedSeqs(ctx, cols, useFastCols, saved, jid, matchedSeqs, &res, &matchTS, &matchSeq); err != nil {
+	if err := hydrateMatchedSeqs(ctx, tx, cols, useFastCols, saved, jid, matchedSeqs, &res, &matchTS, &matchSeq); err != nil {
 		return model.Messages{}, false, 0, 0, 0, 0, err
 	}
 	if hasMore && len(res.Items) > 0 {
@@ -1042,8 +1051,8 @@ func (s *Store) searchWindowScan(
 	return res, done, curTS, curSeq, matchTS, matchSeq, nil
 }
 
-func (s *Store) hydrateMatchedSeqs(
-	ctx context.Context, cols string, useFastCols bool, saved map[string]string,
+func hydrateMatchedSeqs(
+	ctx context.Context, tx *sql.Tx, cols string, useFastCols bool, saved map[string]string,
 	jid string, seqs []int64, res *model.Messages, matchTS, matchSeq *int64,
 ) error {
 	if err := ctx.Err(); err != nil {
@@ -1059,7 +1068,7 @@ func (s *Store) hydrateMatchedSeqs(
 		args = append(args, last)
 	}
 	stmt := cols + " WHERE m.seq IN (" + inPlaceholders(bucket) + ") AND (m.expires=0 OR m.expires>unixepoch()) ORDER BY m.ts DESC,m.seq DESC"
-	rows, err := s.reader().QueryContext(bgCtx, stmt, args...)
+	rows, err := tx.QueryContext(bgCtx, stmt, args...)
 	if err != nil {
 		return err
 	}
@@ -1091,8 +1100,8 @@ func (s *Store) hydrateMatchedSeqs(
 	return rows.Err()
 }
 
-func (s *Store) appendMessagesFTS(
-	ctx context.Context, cols string, useFastCols bool, saved map[string]string,
+func appendMessagesFTS(
+	ctx context.Context, tx *sql.Tx, cols string, useFastCols bool, saved map[string]string,
 	res *model.Messages, limit int, hasCursor bool, ts, seq, matchTS, matchSeq int64, jid, match string,
 ) error {
 	if err := ctx.Err(); err != nil {
@@ -1107,7 +1116,7 @@ func (s *Store) appendMessagesFTS(
 	// Single-pass bounded probe: if <= ftsDirectMax docids match, fetch them
 	// directly by INTEGER PRIMARY KEY via power-of-2 bucketed IN (...) without
 	// running FTS4 MATCH a second time.
-	probeRows, err := s.reader().QueryContext(bgCtx, "SELECT docid FROM wc_search WHERE wc_search MATCH ? LIMIT 2049", ftsMatch)
+	probeRows, err := tx.QueryContext(bgCtx, "SELECT docid FROM wc_search WHERE wc_search MATCH ? LIMIT 2049", ftsMatch)
 	if err != nil {
 		return err
 	}
@@ -1185,7 +1194,7 @@ func (s *Store) appendMessagesFTS(
 		args = append(args, remaining+1)
 	}
 
-	rows, err := s.reader().QueryContext(queryCtx, stmt, args...)
+	rows, err := tx.QueryContext(queryCtx, stmt, args...)
 	if err != nil {
 		return err
 	}

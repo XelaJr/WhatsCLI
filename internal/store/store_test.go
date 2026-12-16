@@ -418,3 +418,24 @@ func TestUnreadTiesAndHistoryReplay(t *testing.T) {
 		t.Fatal("old history restored badge for a revoked message", got)
 	}
 }
+
+func TestPreviewTracksUpdatedBatchMessages(t *testing.T) {
+	s := testStore(t)
+	mine := outbound("mine", "enviado")
+	mine.Timestamp = 100
+	echo := mine
+	echo.Status, echo.Timestamp = "sent", 120
+	other := inbound(directID, "other", "recibido", 110)
+	apply(t, s, model.Batch{Messages: []model.Message{mine, other, echo}})
+	if c := chat(t, s, directID); c.Preview != mine.Text || c.Timestamp != echo.Timestamp {
+		t.Errorf("preview did not follow the confirmed message: %+v", c)
+	}
+	first := inbound(directID, "temp", "temporal", 130)
+	timed := first
+	timed.ExpiresAt = time.Now().Unix() + 3600
+	apply(t, s, model.Batch{Messages: []model.Message{first, timed}})
+	var expiry int64
+	if err := s.DB().QueryRowContext(t.Context(), "SELECT preview_exp FROM wc_chats WHERE jid=?", directID).Scan(&expiry); err != nil || expiry != timed.ExpiresAt {
+		t.Fatalf("preview did not inherit the timer: got %d, want %d, err=%v", expiry, timed.ExpiresAt, err)
+	}
+}

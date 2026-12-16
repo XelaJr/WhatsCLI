@@ -94,7 +94,6 @@ func (w *writer) attachMedia(m model.Message) error {
 			return err
 		}
 		w.scope.addMsgJID(jid)
-		w.scope.globalSearch = true
 	}
 	return nil
 }

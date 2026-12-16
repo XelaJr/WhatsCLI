@@ -344,55 +344,53 @@ func (w *writer) finish() error {
 			w.scope.chatsList = true
 			w.scope.addChatJID(jid)
 			w.scope.addMsgJID(jid)
-			w.scope.globalSearch = true
 			if state.hasExpiry {
 				w.scope.expiry = true
 			}
 		}
-		if !state.dirty {
-			continue
-		}
-		if state.hasPreview {
-			if _, err := w.tx.ExecContext(bgCtx, `
-				UPDATE wc_chats SET
-					visible=1,
-					last_ts=max(last_ts,?1),
-					unread=unread+?2,
-					preview=CASE WHEN (preview_dirty=0 AND ?3>=preview_ts) OR (preview_dirty=1 AND ?3>=max(preview_ts,last_ts)) THEN ?4 ELSE preview END,
-					preview_ts=CASE WHEN (preview_dirty=0 AND ?3>=preview_ts) OR (preview_dirty=1 AND ?3>=max(preview_ts,last_ts)) THEN ?3 ELSE preview_ts END,
-					preview_exp=CASE WHEN (preview_dirty=0 AND ?3>=preview_ts) OR (preview_dirty=1 AND ?3>=max(preview_ts,last_ts)) THEN ?5 ELSE preview_exp END,
-					preview_dirty=CASE WHEN (preview_dirty=0 AND ?3>=preview_ts) OR (preview_dirty=1 AND ?3>=max(preview_ts,last_ts)) THEN 0 ELSE preview_dirty END
-				WHERE jid=?6 AND locked=0
-			`, state.latest, state.added, state.previewTS, state.preview, state.previewExp, jid); err != nil {
-				return err
-			}
-		} else {
-			if _, err := w.tx.ExecContext(bgCtx, `
-				UPDATE wc_chats SET visible=1,last_ts=max(last_ts,?),unread=unread+? WHERE jid=? AND locked=0
-			`, state.latest, state.added, jid); err != nil {
-				return err
-			}
+		if err := w.flushChat(jid, state); err != nil {
+			return err
 		}
 	}
 	return w.resolveOverrides()
 }
 
-func (w *writer) refreshDirtyPreviews() error {
-	for jid := range w.previewDirtyChats {
-		var dirty bool
-		err := w.tx.QueryRowContext(bgCtx, "SELECT preview_dirty<>0 FROM wc_chats WHERE jid=? AND locked=0", jid).Scan(&dirty)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
+func (w *writer) flushChat(jid string, state *chatState) error {
+	if !state.dirty {
+		return nil
+	}
+	if state.hasPreview {
+		if _, err := w.tx.ExecContext(bgCtx, `
+			UPDATE wc_chats SET
+				visible=1,
+				last_ts=max(last_ts,?1),
+				unread=unread+?2,
+				preview=CASE WHEN (preview_dirty=0 AND ?3>=preview_ts) OR (preview_dirty=1 AND ?3>=max(preview_ts,last_ts)) THEN ?4 ELSE preview END,
+				preview_ts=CASE WHEN (preview_dirty=0 AND ?3>=preview_ts) OR (preview_dirty=1 AND ?3>=max(preview_ts,last_ts)) THEN ?3 ELSE preview_ts END,
+				preview_exp=CASE WHEN (preview_dirty=0 AND ?3>=preview_ts) OR (preview_dirty=1 AND ?3>=max(preview_ts,last_ts)) THEN ?5 ELSE preview_exp END,
+				preview_dirty=CASE WHEN (preview_dirty=0 AND ?3>=preview_ts) OR (preview_dirty=1 AND ?3>=max(preview_ts,last_ts)) THEN 0 ELSE preview_dirty END
+			WHERE jid=?6 AND locked=0
+		`, state.latest, state.added, state.previewTS, state.preview, state.previewExp, jid); err != nil {
 			return err
 		}
-		if !dirty {
-			continue
+	} else {
+		if _, err := w.tx.ExecContext(bgCtx, `
+			UPDATE wc_chats SET visible=1,last_ts=max(last_ts,?),unread=unread+? WHERE jid=? AND locked=0
+		`, state.latest, state.added, jid); err != nil {
+			return err
 		}
+	}
+	state.added, state.hasPreview, state.dirty = 0, false, false
+	return nil
+}
+
+func (w *writer) refreshDirtyPreviews() error {
+	for jid := range w.previewDirtyChats {
+		// A later copy can change the timestamp or expiry of a candidate
+		// chosen before the batch was flushed, even with preview_dirty=0.
 		var kind, body string
 		var pTS, pExp int64
-		err = w.tx.QueryRowContext(bgCtx, `
+		err := w.tx.QueryRowContext(bgCtx, `
 			SELECT kind,body,ts,expires FROM wc_messages
 			WHERE jid=? AND (expires=0 OR expires>unixepoch())
 			ORDER BY ts DESC,seq DESC LIMIT 1
@@ -406,7 +404,7 @@ func (w *writer) refreshDirtyPreviews() error {
 			preview = formatPreview(kind, body)
 		}
 		if _, err := w.tx.ExecContext(bgCtx, `
-			UPDATE wc_chats SET preview=?,preview_ts=?,preview_exp=?,preview_dirty=0 WHERE jid=?
+			UPDATE wc_chats SET preview=?,preview_ts=?,preview_exp=?,preview_dirty=0 WHERE jid=? AND locked=0
 		`, preview, pTS, pExp, jid); err != nil {
 			return err
 		}
@@ -703,6 +701,17 @@ func (w *writer) addBatch(msgs []model.Message, history bool) error {
 			if err := flushPending(); err != nil {
 				return err
 			}
+			// A later copy can expire an original inserted earlier in this
+			// batch. Publish its pending changes inside this transaction so
+			// the delete cascades to its media and updates the badge/preview.
+			if state.dirty {
+				if err := w.flushMedia(); err != nil {
+					return err
+				}
+				if err := w.flushChat(m.ChatID, state); err != nil {
+					return err
+				}
+			}
 			if err := w.expire(m); err != nil {
 				return err
 			}
@@ -881,15 +890,17 @@ func (w *writer) updateExisting(m model.Message, state *chatState, status int) e
 	}
 	if changed, _ := result.RowsAffected(); changed > 0 {
 		w.scope.addMsgJID(m.ChatID)
-		w.scope.globalSearch = true
 		if m.ExpiresAt > 0 {
 			w.scope.expiry = true
 		}
 		if m.FromMe && status >= rank("sent") {
 			state.dirty = true
 			state.latest = max(state.latest, m.Timestamp)
+		}
+		if m.ExpiresAt > 0 || (m.FromMe && status >= rank("sent")) {
 			w.scope.chatsList = true
 			w.scope.addChatJID(m.ChatID)
+			w.markPreviewDirty(m.ChatID)
 		}
 	}
 	return nil

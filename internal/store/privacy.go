@@ -60,7 +60,6 @@ func (w *writer) clearBefore(jid string, before int64) error {
 	w.scope.chatsList = true
 	w.scope.addChatJID(jid)
 	w.scope.addMsgJID(jid)
-	w.scope.globalSearch = true
 	w.scope.expiry = true
 	w.markPreviewDirty(jid)
 	if _, err := w.tx.ExecContext(bgCtx, `
@@ -132,7 +131,6 @@ func (w *writer) mutate(m model.Message) error {
 		w.scope.chatsList = true
 		w.scope.addChatJID(jid)
 		w.scope.addMsgJID(jid)
-		w.scope.globalSearch = true
 		if change.expires > 0 {
 			w.scope.expiry = true
 		}
@@ -230,7 +228,6 @@ func (w *writer) resolveOverrides() error {
 			w.scope.chatsList = true
 			w.scope.addChatJID(change.jid)
 			w.scope.addMsgJID(change.jid)
-			w.scope.globalSearch = true
 			w.markPreviewDirty(change.jid)
 		}
 		if _, err := w.tx.ExecContext(bgCtx, "DELETE FROM wc_overrides WHERE jid=? AND mid=?", change.jid, change.mid); err != nil {
@@ -266,7 +263,6 @@ func (w *writer) expire(m model.Message) error {
 		w.scope.chatsList = true
 		w.scope.addChatJID(m.ChatID)
 		w.scope.addMsgJID(m.ChatID)
-		w.scope.globalSearch = true
 		w.scope.expiry = true
 		w.markPreviewDirty(m.ChatID)
 	}

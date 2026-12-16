@@ -117,3 +117,64 @@ func TestSchemaV1MigrationPreservesDataAndPreviews(t *testing.T) {
 		t.Fatalf("post-migration preview mismatch: %+v %v", c, err)
 	}
 }
+
+func TestSearchCacheTracksReceiptsAndRestoredMedia(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	m := outbound("out", "playa")
+	m.Status = "sent"
+	m.Kind = "image"
+	apply(t, s, model.Batch{Messages: []model.Message{m}})
+	check := func(status string, missing bool) model.Message {
+		t.Helper()
+		var got model.Message
+		for _, id := range []string{"", directID} {
+			page, err := s.Messages(ctx, model.MessageQuery{ChatID: id, Query: m.Text})
+			if err != nil || len(page.Items) != 1 {
+				t.Fatal(page, err)
+			}
+			got = page.Items[0]
+			if got.Status != status || got.MediaMissing != missing {
+				t.Fatalf("search in %q: status=%q, missing=%t, want %q, %t", id, got.Status, got.MediaMissing, status, missing)
+			}
+		}
+		return got
+	}
+	check("sent", true)
+	apply(t, s, model.Batch{Receipts: []model.Receipt{{ChatID: directID, IDs: []string{m.ID}, Status: "delivered"}}})
+	check("delivered", true)
+	apply(t, s, model.Batch{Receipts: []model.Receipt{{ChatID: directID, IDs: []string{"other", m.ID}, Status: "read"}}})
+	restore := check("read", true)
+	restore.Media = &model.Media{Thumbnail: []byte("photo")}
+	if err := s.RestoreMedia(ctx, []model.Message{restore}); err != nil {
+		t.Fatal(err)
+	}
+	check("read", false)
+}
+
+func TestSearchHydrationKeepsOriginalSnapshot(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	original := inbound(directID, "original", "playa", 100)
+	apply(t, s, model.Batch{Messages: []model.Message{original}})
+	tx, err := s.reader().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var seq int64
+	if err := tx.QueryRowContext(ctx, "SELECT seq FROM wc_messages WHERE jid=?", directID).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	// The same row number can belong to another account before hydration.
+	if err := s.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	apply(t, s, model.Batch{Messages: []model.Message{inbound(otherID, "different", "privado", 100)}})
+	var result model.Messages
+	var ts, last int64
+	err = hydrateMatchedSeqs(ctx, tx, messageColumnsChatFast, true, nil, directID, []int64{seq}, &result, &ts, &last)
+	if err != nil || len(result.Items) != 1 || result.Items[0] != original {
+		t.Fatalf("mixed search snapshots: %+v %v", result, err)
+	}
+}
