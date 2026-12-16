@@ -59,7 +59,7 @@ Abre el chat de Clara y pulsa **F2** para ver la foto y el sticker de ejemplo. *
 
 Para utilizar tu cuenta, abre `whatscli` en una terminal interactiva. En el móvil, entra en **WhatsApp → Dispositivos vinculados → Vincular un dispositivo** y escanea el QR. No lo compartas. Si no cabe, reduce el zoom o amplía la ventana hasta el tamaño que indica la aplicación.
 
-Deja abierta la sesión durante la primera sincronización. WhatsApp decide cuánto historial entrega. Puedes salir con **Ctrl+C** cuando no haya texto seleccionado y volver con `whatscli`. El cliente recuperará la sesión mientras siga vinculada y puedas desbloquear el perfil. Si WhatsApp la revoca, tendrás que volver a escanear el QR.
+Deja abierta la sesión durante la primera sincronización. WhatsApp decide cuánto historial entrega. Puedes salir con **Ctrl+C** desde el chat cuando no haya una selección ni una foto ampliada y volver con `whatscli`. El cliente recuperará la sesión mientras siga vinculada y puedas desbloquear el perfil. Si WhatsApp la revoca, tendrás que volver a escanear el QR.
 
 **Cada equipo se vincula por separado**. Para usar la misma cuenta en Linux y en Windows, escanea el QR una vez en cada equipo. Evita copiar la base o sincronizar la carpeta del perfil entre ordenadores.
 
@@ -121,27 +121,44 @@ La instalación deja el ejecutable en `~/.local/bin/whatscli`. Si esa carpeta no
 | Re Pág, Av Pág o rueda | Recorrer el historial |
 | Ctrl+Fin | Volver a los últimos mensajes |
 | Ctrl+R | Elegir un mensaje con ↑ ↓. Ctrl+C lo copia e Intro prepara una respuesta |
-| Ctrl+V o Mayús+Ins | Pegar en el campo activo |
+| Ctrl+V o Mayús+Ins | Pegar texto en el campo activo o una foto en el borrador |
+| F5 | Pegar solo una imagen, incluso si la terminal intercepta Ctrl+V |
+| Ctrl+D | Quitar la última foto del borrador |
+| Ctrl+U | Vaciar el campo, incluidas las fotos del borrador |
 | Mayús+flechas o Mayús+Inicio/Fin | Seleccionar texto en el campo activo |
 | Ctrl+Mayús+← o → | Ampliar la selección por palabras |
 | Ctrl+A | Seleccionar todo el campo. Inicio mueve el cursor al principio |
 | Arrastrar con el ratón | Seleccionar texto del campo o de uno o varios mensajes |
-| Ctrl+C o Ctrl+Ins | Copiar la selección. Esc la quita |
+| Ctrl+C o Ctrl+Ins | Copiar la selección o la foto ampliada. Esc vuelve al chat |
 | Ctrl+J | Insertar un salto de línea |
 | Intro mientras escribes | Enviar al destinatario visible |
 | Ctrl+P | Ocultar o volver a mostrar el contenido |
 | F1 | Consultar los atajos, los ajustes de pantalla y el identificador de destino |
-| F2 | Mostrar u ocultar las fotos y los stickers del historial |
+| F2 | Mostrar u ocultar fotos y stickers, incluidas las miniaturas del borrador |
 | F3 | Activar o desactivar la ocultación automática al perder el foco |
 | F4 | Abrir la última imagen visible. Usa ← → o la rueda para cambiar y Esc para volver |
 | Clic en una foto o sticker | Abrir directamente esa imagen |
 | 1 / 0 en el visor | Ver al 100 % o ajustar a la ventana. Al 100 %, usa las flechas para moverte por la imagen |
 | V en Sixel o iTerm2 | Abrir la imagen ampliada en una ventana de WhatsCLI si hay escritorio local |
-| Ctrl+C sin selección | Cerrar y descartar los borradores |
+| Ctrl+C sin selección ni visor | Cerrar y descartar los borradores |
 
 Al abrir un chat se actualiza el contador local. Las consultas JSON y MCP no lo modifican. Usa `NO_COLOR=1 whatscli` si prefieres los colores de tu terminal.
 
 ### Copiar y pegar
+
+#### Imágenes
+
+Copia una captura de pantalla o usa **Copiar imagen** en otra aplicación. Abre un chat en la ventana principal de WhatsCLI y pulsa **Ctrl+V**. Aparece `[image]` en el borrador. Con **F2** activado también verás la miniatura. Si tu terminal intercepta Ctrl+V, pulsa **F5**. El pegado de la propia terminal suele entregar únicamente texto.
+
+Puedes pegar hasta cuatro imágenes. **Intro** las envía en orden, como fotos separadas. El texto y la respuesta a otro mensaje acompañan a la primera. Para quitar la última foto, pulsa **Ctrl+D** o sitúa el cursor al principio del texto y pulsa **Retroceso**. **Ctrl+U** borra las fotos y el texto. Escribir `[image]` a mano siempre envía texto. Si falla el envío, se conservan las fotos pendientes en el borrador o se recuperan con **Ctrl+Y** si ya estabas escribiendo otro mensaje.
+
+Para copiar una foto o un sticker del chat, activa **F2**, abre la imagen con **F4** o un clic y pulsa **Ctrl+C**. También puedes elegir el mensaje con **Ctrl+R** y las flechas y pulsar **Ctrl+C**. Se copia la imagen completa como PNG. Si hace falta se descarga el original. Para copiar solo el texto, selecciona el pie de foto. Con F2 desactivado se copia el texto del mensaje.
+
+WhatsCLI admite el portapapeles de Windows y macOS, `wl-clipboard` en Wayland, `xclip` o acceso directo en X11 y PowerShell en WSL. Por SSH, Mosh o sin portapapeles gráfico, puedes copiar una imagen del chat y pegarla una vez con **F5** en otro borrador de la misma ventana. Espera al aviso antes de cambiar de chat. El portapapeles de texto de la terminal (OSC 52) sigue disponible con Ctrl+V.
+
+Se admiten imágenes PNG, JPEG, WebP y BMP compatibles de hasta 50 MiB, 8192 píxeles por lado y 12 582 912 píxeles en total. Los borradores comparten un límite de 32 MiB para fotos y miniaturas. Las fotos se envían en JPEG, hasta 4096 píxeles por lado y 8 MiB, con fondo blanco para las transparencias. De los stickers animados se copia el primer fotograma. Las rutas de archivo y las URL se pegan como texto.
+
+#### Texto
 
 Abre un chat y pulsa **Ctrl+V**. El texto se inserta en el cursor o sustituye la selección. Puedes revisar las líneas y editar el borrador antes de enviarlo con **Intro**. Si al pegar se superan los 16 KiB, el borrador queda intacto. En las búsquedas se admiten hasta 256 bytes y los saltos de línea se convierten en espacios.
 
@@ -149,7 +166,7 @@ Haz **doble clic** para seleccionar una palabra o **triple clic** para seleccion
 
 En Windows y macOS se usa el portapapeles del sistema. En Linux, WhatsCLI admite `wl-clipboard` en Wayland y `xclip`, `xsel` o acceso directo en X11. En WSL también puede usar PowerShell. En SSH o Mosh, o si no se puede acceder al escritorio, WhatsCLI solicita el portapapeles a la terminal mediante OSC 52.
 
-Algunas terminales reservan los atajos o bloquean la lectura del portapapeles. Si **Ctrl+V** no llega a WhatsCLI o la terminal rechaza la petición, usa su acción **Pegar**, normalmente **Ctrl+Mayús+V** o **⌘V**. Para pegar varias líneas de forma segura, la terminal debe marcarlas como un bloque de pegado (`bracketed paste`). Si la terminal bloquea la copia, usa su selección nativa, normalmente manteniendo **Mayús** al arrastrar.
+Algunas terminales reservan los atajos o bloquean la lectura del portapapeles. Para pegar texto, si **Ctrl+V** no llega a WhatsCLI o la terminal rechaza la petición, usa su acción **Pegar**, normalmente **Ctrl+Mayús+V** o **⌘V**. Para pegar varias líneas de forma segura, la terminal debe marcarlas como un bloque de pegado (`bracketed paste`). Si la terminal bloquea la copia, usa su selección nativa, normalmente manteniendo **Mayús** al arrastrar.
 
 ### Fotos y privacidad
 
@@ -229,7 +246,7 @@ MCP ofrece `status`, `list_chats`, `read_messages` y `search_messages`. Solo anu
 
 ## Alcance
 
-Se pueden leer, buscar, enviar y responder mensajes de texto en conversaciones individuales y de grupo ya sincronizadas. La interfaz identifica los adjuntos y permite ver fotos y stickers compatibles. No incluye llamadas, reproducción de audio o vídeo, envío de archivos ni creación de grupos. Los mensajes de una sola visualización se dejan para el móvil.
+Se pueden leer, buscar, enviar y responder mensajes de texto en conversaciones individuales y de grupo ya sincronizadas. La ventana principal permite ver fotos y stickers y enviar imágenes desde el portapapeles. No incluye llamadas, reproducción de audio o vídeo, envío de documentos ni creación de grupos. Los mensajes de una sola visualización se dejan para el móvil.
 
 Para desvincular este dispositivo y retirar los datos locales usa `whatscli logout --confirm`. Si perdiste el acceso al perfil, retira primero el dispositivo desde el móvil y consulta [la recuperación de un perfil](SECURITY.md#recuperación-y-borrado).
 

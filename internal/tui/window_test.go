@@ -129,3 +129,31 @@ func TestWindowsTerminalCanShowPhysicalPixels(t *testing.T) {
 		t.Fatal("did not return to conversation")
 	}
 }
+
+func TestWindowCopyAfterFocusReturns(t *testing.T) {
+	a, _, _ := fixture(t, 100, 30)
+	dest := &imageDestination{}
+	a.clip.desktop = dest
+	a.openPhoto = func(context.Context, *image.RGBA, bool) int { return photowindow.Copy }
+	press(a, tcell.KeyEnter, tcell.KeyF2)
+	a.draw()
+	finishPreviews(t, a)
+	press(a, tcell.KeyF4)
+	a.draw()
+	finishPreviews(t, a)
+	a.event(tcell.NewEventFocus(false))
+	a.finishWindow(take(t, a.window.done))
+	a.draw()
+	if a.clip.written != nil || a.window != nil {
+		t.Fatal("exported before regaining focus")
+	}
+	a.event(tcell.NewEventFocus(true))
+	refresh(t, a)
+	if a.clip.written == nil || a.window != nil || a.history.zoom != "" {
+		t.Fatal("did not return to conversation after copy")
+	}
+	finishImageWrite(t, a)
+	if len(dest.png) == 0 {
+		t.Fatal("window copy did not reach desktop")
+	}
+}

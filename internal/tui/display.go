@@ -58,6 +58,8 @@ func (a *app) toggleDisplay(k tcell.Key) {
 		if a.display.ShowMedia {
 			message = "F2 · Fotos y stickers visibles"
 		} else {
+			a.cancelImageCopy()
+			a.localImage = nil
 			a.clearPreviews()
 			message = "F2 · Fotos y stickers ocultos"
 		}

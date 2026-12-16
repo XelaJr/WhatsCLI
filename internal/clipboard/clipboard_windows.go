@@ -106,28 +106,55 @@ func (System) Write(ctx context.Context, text string) error {
 	if err != nil {
 		return ErrNoText
 	}
-	return withClipboard(ctx, true, func() error {
+	data := unsafe.Slice((*byte)(unsafe.Pointer(&buf[0])), len(buf)*2)
+	return publish(ctx, clipFormat{cfUnicodeText, data})
+}
+
+type clipFormat struct {
+	id   uintptr
+	data []byte
+}
+
+// Allocate before emptying the clipboard. Only a successful SetClipboardData
+// transfers ownership of the corresponding HGLOBAL to Windows.
+func publish(ctx context.Context, formats ...clipFormat) error {
+	handles := make([]uintptr, len(formats))
+	defer func() {
+		for _, h := range handles {
+			if h != 0 {
+				globalFree.Call(h)
+			}
+		}
+	}()
+	for i, f := range formats {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		const gmemMoveable, gmemZeroInit = 0x2, 0x40
-		size := uintptr(len(buf)) * 2
+		size := uintptr(len(f.data))
 		h, _, _ := globalAlloc.Call(gmemMoveable|gmemZeroInit, size)
 		if h == 0 {
 			return ErrUnavailable
 		}
+		handles[i] = h
 		p, _, _ := globalLock.Call(h)
 		if p == 0 {
-			globalFree.Call(h)
 			return ErrUnavailable
 		}
-		moveMemory.Call(p, uintptr(unsafe.Pointer(&buf[0])), size)
+		moveMemory.Call(p, uintptr(unsafe.Pointer(&f.data[0])), size)
 		globalUnlock.Call(h)
-		// Prepare everything before emptying the clipboard. Only a
-		// successful SetClipboardData transfers the allocation to Windows.
-		if ok, _, _ := emptyClipboard.Call(); ok != 0 {
-			if result, _, _ := setClipboardData.Call(cfUnicodeText, h); result != 0 {
-				return nil
+	}
+	return withClipboard(ctx, true, func() error {
+		if ok, _, _ := emptyClipboard.Call(); ok == 0 {
+			return ErrUnavailable
+		}
+		err := ErrUnavailable
+		for i, f := range formats {
+			if result, _, _ := setClipboardData.Call(f.id, handles[i]); result != 0 {
+				handles[i] = 0
+				err = nil
 			}
 		}
-		globalFree.Call(h)
-		return ErrUnavailable
+		return err
 	})
 }

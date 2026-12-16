@@ -1,15 +1,17 @@
 package clipboard
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"slices"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 )
 
 // If neither xclip nor xsel is installed, an unmapped window can still
-// exchange plain text on X11 (including local XWayland). Only CLIPBOARD
+// exchange text and images on X11 (including local XWayland). Only CLIPBOARD
 // is used. PRIMARY belongs to the terminal's own mouse selection.
 type xSelection struct {
 	conn                                  *xgb.Conn
@@ -47,52 +49,95 @@ func openX11() (*xSelection, error) {
 	return x, nil
 }
 
+func (x *xSelection) imageTypes() ([]xproto.Atom, error) {
+	atoms := make([]xproto.Atom, 0, len(imageTypes))
+	for _, mime := range imageTypes {
+		reply, err := xproto.InternAtom(x.conn, false, uint16(len(mime)), mime).Reply()
+		if err != nil || reply == nil {
+			return nil, ErrUnavailable
+		}
+		atoms = append(atoms, reply.Atom)
+	}
+	return atoms, nil
+}
+
+func readImageX11(ctx context.Context, limit int) ([]byte, error) {
+	x, err := openX11()
+	if err != nil {
+		return nil, err
+	}
+	defer x.conn.Close()
+	targets, err := x.imageTypes()
+	if err != nil {
+		return nil, err
+	}
+	// Some owners reply to any requested MIME type with their one
+	// available format. Negotiate first, before an expensive INCR transfer.
+	offered, _, err := x.read(ctx, 64<<10, []xproto.Atom{x.targets}, ErrNoImage)
+	if err != nil {
+		return nil, err
+	}
+	for _, target := range targets {
+		for i := 0; i+4 <= len(offered); i += 4 {
+			if xproto.Atom(xgb.Get32(offered[i:])) == target {
+				data, _, err := x.read(ctx, limit, []xproto.Atom{target}, ErrNoImage)
+				return data, err
+			}
+		}
+	}
+	return nil, ErrNoImage
+}
+
 func readX11(ctx context.Context, limit int) (string, error) {
 	x, err := openX11()
 	if err != nil {
 		return "", err
 	}
 	defer x.conn.Close()
+	data, target, err := x.read(ctx, limit, []xproto.Atom{x.utf8, x.plain, xproto.AtomString}, ErrNoText)
+	if err != nil {
+		return "", err
+	}
+	if target == xproto.AtomString {
+		// ICCCM STRING is Latin-1, not UTF-8.
+		runes := make([]rune, len(data))
+		for i, b := range data {
+			runes[i] = rune(b)
+		}
+		s := string(runes)
+		if len(s) > limit {
+			return "", ErrTooLarge
+		}
+		return s, nil
+	}
+	return string(data), nil
+}
+
+func (x *xSelection) read(ctx context.Context, limit int, targets []xproto.Atom, missing error) ([]byte, xproto.Atom, error) {
 	stop := context.AfterFunc(ctx, x.conn.Close)
 	defer stop()
-	for _, target := range []xproto.Atom{x.utf8, x.plain, xproto.AtomString} {
+	for _, target := range targets {
 		xproto.ConvertSelection(x.conn, x.win, x.clipboard, target, x.clipboard, xproto.TimeCurrentTime)
 		ev, xerr := x.conn.WaitForEvent()
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return nil, 0, ctx.Err()
 		}
 		notify, ok := ev.(xproto.SelectionNotifyEvent)
 		if xerr != nil || !ok || notify.Requestor != x.win || notify.Selection != x.clipboard || notify.Target != target {
-			return "", ErrUnavailable
+			return nil, 0, ErrUnavailable
 		}
-		if notify.Property != x.clipboard {
-			continue
+		if notify.Property == x.clipboard {
+			data, err := x.readProperty(ctx, target, limit, missing)
+			return data, target, err
 		}
-		data, err := x.readProperty(ctx, target, limit)
-		if err != nil {
-			return "", err
-		}
-		if target == xproto.AtomString {
-			// ICCCM STRING is Latin-1, not UTF-8.
-			runes := make([]rune, len(data))
-			for i, b := range data {
-				runes[i] = rune(b)
-			}
-			s := string(runes)
-			if len(s) > limit {
-				return "", ErrTooLarge
-			}
-			return s, nil
-		}
-		return string(data), nil
 	}
-	return "", ErrNoText
+	return nil, 0, missing
 }
 
 // Some owners (notably xsel) use ICCCM incremental transfers even below
 // the message limit. Deleting the property signals readiness for the next
 // chunk, so subscribe before the first deletion. Never trust a size hint.
-func (x *xSelection) readProperty(ctx context.Context, target xproto.Atom, limit int) ([]byte, error) {
+func (x *xSelection) readProperty(ctx context.Context, target xproto.Atom, limit int, missing error) ([]byte, error) {
 	var data []byte
 	incremental := false
 	for {
@@ -123,8 +168,12 @@ func (x *xSelection) readProperty(ctx context.Context, target xproto.Atom, limit
 		if reply.BytesAfter != 0 || len(reply.Value) > remaining {
 			return nil, ErrTooLarge
 		}
-		if reply.Format != 8 || reply.Type != target {
-			return nil, ErrNoText
+		if target == x.targets {
+			if reply.Format != 32 || reply.Type != xproto.AtomAtom {
+				return nil, missing
+			}
+		} else if reply.Format != 8 || reply.Type != target {
+			return nil, missing
 		}
 		if !incremental {
 			return reply.Value, nil
@@ -141,6 +190,23 @@ func writeX11(ctx, session context.Context, text string) error {
 	if err != nil {
 		return err
 	}
+	return x.own(ctx, session, []byte(text), []xproto.Atom{x.utf8, x.plain})
+}
+
+func writeImageX11(ctx, session context.Context, png []byte) error {
+	x, err := openX11()
+	if err != nil {
+		return err
+	}
+	targets, err := x.imageTypes()
+	if err != nil {
+		x.conn.Close()
+		return err
+	}
+	return x.own(ctx, session, bytes.Clone(png), targets[:1])
+}
+
+func (x *xSelection) own(ctx, session context.Context, data []byte, formats []xproto.Atom) error {
 	if ctx.Err() != nil || session.Err() != nil {
 		x.conn.Close()
 		return context.Canceled
@@ -153,18 +219,27 @@ func writeX11(ctx, session context.Context, text string) error {
 	}
 	// The X server keeps the owner's window ID, not the data. Release the
 	// exact copied bytes as soon as another owner takes over or the UI exits.
-	go x.serve(session, []byte(text))
+	go x.serve(session, data, formats)
 	return nil
 }
 
-func (x *xSelection) serve(session context.Context, text []byte) {
+func (x *xSelection) serve(session context.Context, data []byte, formats []xproto.Atom) {
 	defer x.conn.Close()
 	stop := context.AfterFunc(session, x.conn.Close)
 	defer stop()
-	targets := make([]byte, 12)
+	targets := make([]byte, 4*(1+len(formats)))
 	xgb.Put32(targets, uint32(x.targets))
-	xgb.Put32(targets[4:], uint32(x.utf8))
-	xgb.Put32(targets[8:], uint32(x.plain))
+	for i, format := range formats {
+		xgb.Put32(targets[4*(i+1):], uint32(format))
+	}
+	// Large images use ICCCM INCR. Advance on each requestor's deletion,
+	// so a slow reader never blocks another paste or a new selection owner.
+	type transfer struct {
+		property, target xproto.Atom
+		remaining        []byte
+	}
+	chunk := max(1, min(192<<10, int(xproto.Setup(x.conn).MaximumRequestLength)*4-24))
+	pending := make(map[xproto.Window]transfer)
 	for {
 		ev, err := x.conn.WaitForEvent()
 		if err != nil { // a requestor may have closed its window
@@ -173,6 +248,22 @@ func (x *xSelection) serve(session context.Context, text []byte) {
 		switch e := ev.(type) {
 		case nil, xproto.SelectionClearEvent:
 			return
+		case xproto.DestroyNotifyEvent:
+			delete(pending, e.Window)
+		case xproto.PropertyNotifyEvent:
+			t, ok := pending[e.Window]
+			if !ok || e.State != xproto.PropertyDelete || e.Atom != t.property {
+				continue
+			}
+			n := min(len(t.remaining), chunk)
+			xproto.ChangeProperty(x.conn, xproto.PropModeReplace, e.Window, t.property, t.target, 8, uint32(n), t.remaining[:n])
+			if n == 0 { // zero-length final chunk ends the transfer
+				delete(pending, e.Window)
+				xproto.ChangeWindowAttributes(x.conn, e.Window, xproto.CwEventMask, []uint32{0})
+			} else {
+				t.remaining = t.remaining[n:]
+				pending[e.Window] = t
+			}
 		case xproto.SelectionRequestEvent:
 			if e.Selection != x.clipboard || e.Owner != x.win {
 				continue
@@ -184,29 +275,30 @@ func (x *xSelection) serve(session context.Context, text []byte) {
 			response := xproto.SelectionNotifyEvent{
 				Requestor: e.Requestor, Selection: e.Selection, Target: e.Target, Time: e.Time,
 			}
-			switch e.Target {
-			case x.targets:
-				if xproto.ChangePropertyChecked(x.conn, xproto.PropModeReplace, e.Requestor, p, xproto.AtomAtom, 32, 3, targets).Check() == nil {
+			switch {
+			case e.Target == x.targets:
+				if xproto.ChangePropertyChecked(x.conn, xproto.PropModeReplace, e.Requestor, p, xproto.AtomAtom, 32, uint32(len(targets)/4), targets).Check() == nil {
 					response.Property = p
 				}
-			case x.utf8, x.plain:
-				if x.putText(e.Requestor, p, e.Target, text) {
-					response.Property = p
+			case slices.Contains(formats, e.Target):
+				if len(data) <= chunk {
+					if xproto.ChangePropertyChecked(x.conn, xproto.PropModeReplace, e.Requestor, p, e.Target, 8, uint32(len(data)), data).Check() == nil {
+						response.Property = p
+					}
+				} else if len(pending) < 16 {
+					// Limit unacknowledged transfers. All requestors share
+					// the same immutable slice, even for a full screenshot.
+					mask := uint32(xproto.EventMaskPropertyChange | xproto.EventMaskStructureNotify)
+					xproto.ChangeWindowAttributes(x.conn, e.Requestor, xproto.CwEventMask, []uint32{mask})
+					var size [4]byte
+					xgb.Put32(size[:], uint32(len(data)))
+					if xproto.ChangePropertyChecked(x.conn, xproto.PropModeReplace, e.Requestor, p, x.incr, 32, 1, size[:]).Check() == nil {
+						pending[e.Requestor] = transfer{p, e.Target, data}
+						response.Property = p
+					}
 				}
 			}
 			xproto.SendEvent(x.conn, false, e.Requestor, 0, string(response.Bytes()))
 		}
 	}
-}
-
-func (x *xSelection) putText(win xproto.Window, p, target xproto.Atom, text []byte) bool {
-	mode := byte(xproto.PropModeReplace)
-	for len(text) > 0 {
-		n := min(64<<10, len(text))
-		if xproto.ChangePropertyChecked(x.conn, mode, win, p, target, 8, uint32(n), text[:n]).Check() != nil {
-			return false
-		}
-		mode, text = xproto.PropModeAppend, text[n:]
-	}
-	return true
 }

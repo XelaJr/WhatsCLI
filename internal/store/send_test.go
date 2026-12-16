@@ -144,3 +144,41 @@ func TestReserveRevalidatesReplyAndTimer(t *testing.T) {
 		t.Fatal("quoted revoked message", err)
 	}
 }
+
+func TestSaveUploadNeedsLiveOriginalReservation(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	reserve := func(id string) model.Message {
+		m := outbound(id, "[Imagen]")
+		m.Kind = "image"
+		m.Media = &model.Media{Thumbnail: []byte("preview"), UploadSHA256: new([32]byte)}
+		got, created, err := s.Reserve(ctx, id, m)
+		if err != nil || !created {
+			t.Fatal("reserve image", err)
+		}
+		return got
+	}
+	m := reserve("single")
+	changed := m
+	changed.Text += " extra"
+	if err := s.SaveUpload(ctx, changed, nil, []byte("altered")); !errors.Is(err, model.ErrNotFound) {
+		t.Fatal("changed caption", err)
+	}
+	if err := s.SaveUpload(ctx, m, nil, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveUpload(ctx, m, nil, []byte("second")); !errors.Is(err, model.ErrNotFound) {
+		t.Fatal("overwrote the first upload", err)
+	}
+	if ref, err := s.MediaDownload(ctx, m); err != nil || string(ref) != "first" {
+		t.Fatal("wrong download reference", err)
+	}
+	m = reserve("expired")
+	m.ExpiresAt = m.Timestamp - 1
+	if _, err := s.DB().Exec("UPDATE wc_messages SET expires=? WHERE mid=?", m.ExpiresAt, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveUpload(ctx, m, nil, []byte("late")); !errors.Is(err, model.ErrNotFound) {
+		t.Fatal("accepted after expiry", err)
+	}
+}

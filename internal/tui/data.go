@@ -422,14 +422,16 @@ func (a *app) marked(r markResult) bool {
 
 type composition struct {
 	editor
+	photos               draftPhotos
 	replyTo, key, issue  string
 	replyAt, replyExpiry int64
 }
 
 type draft struct {
 	composition
-	pending bool
-	unsent  []composition
+	pending      bool
+	pendingBytes int
+	unsent       []composition
 }
 
 func (a *app) draft() *draft {
@@ -448,10 +450,12 @@ func (d *draft) recover() {
 	if len(d.unsent) == 0 {
 		return
 	}
-	if d.value != "" || d.replyTo != "" {
+	if d.value != "" || d.replyTo != "" || d.photos[0] != nil {
 		d.unsent = append(d.unsent, d.composition)
 	}
-	d.composition, d.unsent = d.unsent[0], d.unsent[1:]
+	d.composition = d.unsent[0]
+	d.unsent[0] = composition{}
+	d.unsent = d.unsent[1:]
 }
 
 type sendResult struct {
@@ -463,12 +467,23 @@ type sendResult struct {
 
 const syncingNotice = "Sincronizando. Conservamos tu borrador."
 
+func sendKey() string {
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	return "tui-" + hex.EncodeToString(nonce[:])
+}
+
 func (a *app) send() {
 	if a.opts.ReadOnly || !a.chatActive() || a.focus != composer || a.selected.ID == "" || !a.interactive() || a.layout.tooSmall {
 		return
 	}
 	d := a.draft()
-	if strings.TrimSpace(d.value) == "" {
+	sender, ok := a.api.(model.ImageSender)
+	if d.photos[0] != nil && !ok {
+		a.notify("Envía fotos desde la ventana que comparte la sesión.")
+		return
+	}
+	if d.photos[0] == nil && strings.TrimSpace(d.value) == "" {
 		return
 	}
 	if !a.status.Online && !a.status.Demo {
@@ -488,17 +503,32 @@ func (a *app) send() {
 		return
 	}
 	if d.key == "" {
-		var nonce [16]byte
-		rand.Read(nonce[:])
-		d.key = "tui-" + hex.EncodeToString(nonce[:])
+		d.key = sendKey()
 	}
 	r := sendResult{chatID: a.selected.ID, draft: d, content: d.composition}
-	req := model.SendRequest{ChatID: r.chatID, Text: d.value, Key: d.key, ReplyTo: d.replyTo}
+	d.pendingBytes = d.photos.bytes()
 	d.pending, d.composition = true, composition{}
 	a.wg.Go(func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
-		defer cancel()
-		_, r.err = a.api.Send(ctx, req)
+		// Photos are separate messages. Keep only the unsent suffix if
+		// interrupted, with the exact key of its first unconfirmed photo.
+		for {
+			c := r.content
+			req := model.SendRequest{ChatID: r.chatID, Text: c.value, Key: c.key, ReplyTo: c.replyTo}
+			if c.photos[0] == nil {
+				ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
+				_, r.err = a.api.Send(ctx, req)
+				cancel()
+				break
+			}
+			ctx, cancel := context.WithTimeout(a.ctx, 100*time.Second)
+			_, r.err = sender.SendImage(ctx, req, c.photos[0].jpeg)
+			cancel()
+			if r.err != nil || c.photos[1] == nil {
+				break
+			}
+			c.photos.remove(0)
+			r.content = composition{photos: c.photos, key: sendKey()}
+		}
 		select {
 		case a.sends <- r:
 		case <-a.ctx.Done():
@@ -517,6 +547,8 @@ func recoverSend(c composition, err error) composition {
 		c.issue = syncingNotice
 	case errors.Is(err, model.ErrOffline):
 		c.issue = "Sin conexión. Mensaje sin enviar."
+	case errors.Is(err, model.ErrUpload):
+		c.issue = "No se pudo subir la foto. Intro para reintentar."
 	case errors.Is(err, model.ErrRejected):
 		c.issue = "Envío rechazado. Revisa el destino antes de reintentar."
 	case errors.Is(err, model.ErrForbidden):
@@ -536,10 +568,10 @@ func (a *app) sent(r sendResult) {
 	if d == nil || d != r.draft {
 		return
 	}
-	d.pending = false
+	d.pending, d.pendingBytes = false, 0
 	if r.err != nil {
 		r.content = recoverSend(r.content, r.err)
-		if d.value == "" && d.replyTo == "" {
+		if d.value == "" && d.replyTo == "" && d.photos[0] == nil {
 			d.composition = r.content
 		} else {
 			d.unsent = append(d.unsent, r.content)

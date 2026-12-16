@@ -52,17 +52,19 @@ go test -race -shuffle=on -count=3 ./...
 
 ### Copiar y pegar
 
-Las pruebas habituales usan un portapapeles simulado. La pseudoterminal de `make check` comprueba las secuencias reales de Ctrl+V, Ctrl+A, Ctrl+C, Mayús+flechas y arrastre del ratón, responde a OSC 52 y comprueba que una respuesta tardía se descarta al ocultar el chat.
+Las pruebas habituales usan un portapapeles simulado. La pseudoterminal de `make check` comprueba las secuencias reales de Ctrl+V, Ctrl+A, Ctrl+C, Mayús+flechas y arrastre del ratón, responde a OSC 52 y comprueba que una respuesta tardía se descarta al ocultar el chat. También copia una imagen de la demo desde el visor, vuelve al chat y la pega con F5. Comprueba que se muestra `[image]`, que el pie no aparece en el historial antes de pulsar Intro y que el mensaje final tiene tipo `image`.
 
 Para probar el portapapeles del sistema, usa **solo un escritorio desechable**. La prueba opcional sobrescribe su contenido. Por ejemplo, en Linux con Xvfb y sin reenvío de escritorio puedes aislarla en un servidor X temporal.
 
 ```sh
 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u WSL_DISTRO_NAME \
-  xvfb-run -a env WHATSCLI_TEST_DISPOSABLE_CLIPBOARD=1 \
-  go test -count=1 -race ./internal/clipboard -run '^Test(DesktopClipboardRoundTrip|X11ClipboardInterop)$'
+  xvfb-run -a -s '-screen 0 1280x720x24 -noreset' env WHATSCLI_TEST_DISPOSABLE_CLIPBOARD=1 \
+  go test -count=1 -race ./internal/clipboard -run '^Test(DesktopClipboardRoundTrip|X11ClipboardInterop|X11ImageInterop)$'
 ```
 
 Para revisar el flujo a mano, ejecuta `whatscli --demo` y abre un chat. Pega dos líneas con acentos y un emoji. Selecciona la última palabra con Mayús+flechas, cópiala y pégala al principio del borrador. Comprueba que solo se envía al pulsar Intro. Arrastra en ambos sentidos por varios mensajes y copia el texto en un editor. Debe conservar los saltos escritos y omitir las horas, los remitentes y los cortes por el ancho de la pantalla.
+
+En el escritorio de prueba copia una captura, pégala con **Ctrl+V** en la demo y alterna **F2**. La etiqueta `[image]` debe permanecer con o sin miniatura. Añade una segunda imagen con **F5**, quítala con **Ctrl+D** y escribe un pie. Cambia de chat y vuelve para comprobar que solo el destinatario original conserva el borrador. Pulsa **Intro**, abre la foto enviada y cópiala con **Ctrl+C**. Pégala en un editor de imágenes y comprueba las dimensiones. Repite con el visor de ventana y en modo de texto con `NO_COLOR=1`.
 
 ### Actualización
 

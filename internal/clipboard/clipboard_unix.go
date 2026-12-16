@@ -3,6 +3,7 @@
 package clipboard
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -48,22 +49,6 @@ func helpers() []helper {
 	return choices
 }
 
-// An image or a large copied file must not cause unbounded buffering. Return
-// an error to close the helper's pipe as soon as the limit is exceeded.
-type textBuffer struct {
-	buf      strings.Builder
-	limit    int
-	overflow bool
-}
-
-func (b *textBuffer) Write(p []byte) (int, error) {
-	if len(p) > b.limit-b.buf.Len() {
-		b.overflow = true
-		return 0, ErrTooLarge
-	}
-	return b.buf.Write(p)
-}
-
 func command(ctx context.Context, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.WaitDelay = 200 * time.Millisecond
@@ -73,19 +58,44 @@ func command(ctx context.Context, args []string) *exec.Cmd {
 	return cmd
 }
 
+// Bound helper output and close the pipe when the limit is exceeded.
+// Never pass a partial image or truncated text to the composer.
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if len(p) > b.limit-b.buf.Len() {
+		b.overflow = true
+		return 0, ErrTooLarge
+	}
+	return b.buf.Write(p)
+}
+
+func readHelper(ctx context.Context, args []string, limit int) ([]byte, error) {
+	out := limitedBuffer{limit: limit}
+	cmd := command(ctx, args)
+	cmd.Stdout = &out
+	err := cmd.Run()
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case out.overflow:
+		return nil, ErrTooLarge
+	case err != nil:
+		return nil, ErrUnavailable
+	default:
+		return out.buf.Bytes(), nil
+	}
+}
+
 func (System) Read(ctx context.Context, limit int) (string, error) {
 	for _, h := range helpers() {
-		out := textBuffer{limit: limit}
-		cmd := command(ctx, h.read)
-		cmd.Stdout = &out
-		err := cmd.Run()
-		switch {
-		case ctx.Err() != nil:
-			return "", ctx.Err()
-		case out.overflow:
-			return "", ErrTooLarge
-		case err == nil:
-			return out.buf.String(), nil
+		out, err := readHelper(ctx, h.read, limit)
+		if err != ErrUnavailable {
+			return string(out), err
 		}
 	}
 	if localX11() {

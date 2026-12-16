@@ -20,6 +20,7 @@ type Index interface {
 	RestoreMedia(context.Context, []model.Message) error
 	Apply(context.Context, model.Batch) error
 	Reserve(context.Context, string, model.Message) (model.Message, bool, error)
+	SaveUpload(context.Context, model.Message, *model.Message, []byte) error
 	MarkRead(context.Context, string) error
 	PurgeExpired(context.Context) (int64, error)
 	NextExpiry(context.Context) (int64, error)

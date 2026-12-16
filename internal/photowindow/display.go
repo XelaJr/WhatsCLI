@@ -347,7 +347,7 @@ func (v *view) paint(dst *image.RGBA) {
 func display(pic *image.RGBA, actual bool) int {
 	enableDPI()
 	driver.Main(func(s screen.Screen) {
-		title := fmt.Sprintf("WhatsCLI    %d × %d    ·    1  100 %%    0  Ajustar    ← →  Cambiar    Esc  Volver", pic.Rect.Dx(), pic.Rect.Dy())
+		title := fmt.Sprintf("WhatsCLI    %d × %d    ·    1  100 %%    0  Ajustar    ← →  Cambiar    Ctrl+C  Copiar    Esc  Volver", pic.Rect.Dx(), pic.Rect.Dy())
 		opts := screen.NewWindowOptions{Width: 900, Height: 640, Title: title}
 		w, err := s.NewWindow(&opts)
 		if err != nil {
@@ -415,6 +415,11 @@ func runView(s screen.Screen, w screen.Window, pic *image.RGBA, actual bool) int
 				return Closed
 			case key.CodeF2:
 				return HideMedia
+			case key.CodeC, key.CodeInsert:
+				if e.Modifiers&(key.ModControl|key.ModMeta) != 0 && e.Modifiers&key.ModAlt == 0 {
+					return Copy
+				}
+				continue
 			case key.CodeP:
 				if e.Modifiers&key.ModControl != 0 {
 					return Mask

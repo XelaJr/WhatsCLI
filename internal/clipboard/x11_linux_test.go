@@ -1,6 +1,7 @@
 package clipboard
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -64,5 +65,52 @@ func TestX11ClipboardInterop(t *testing.T) {
 				t.Fatalf("native read above limit: %v", err)
 			}
 		})
+	}
+}
+
+// Exercise multi-request X properties in both directions. xclip uses INCR
+// to deliver images above the X server's normal request size.
+func TestX11ImageInterop(t *testing.T) {
+	if os.Getenv("WHATSCLI_TEST_DISPOSABLE_CLIPBOARD") != "1" || !Local() || !localX11() {
+		t.Skip("requires a disposable X server")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	want := bytes.Repeat(clipboardPNG(t), 12000)
+	if err := writeImageX11(ctx, t.Context(), want); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readX11(ctx, 8192); !errors.Is(err, ErrNoText) {
+		t.Fatalf("image served as text: %v", err)
+	}
+	if data, err := readImageX11(ctx, len(want)); err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("native read %d of %d bytes: %v", len(data), len(want), err)
+	}
+	if _, err := exec.LookPath("xclip"); err != nil {
+		return
+	}
+	out, err := command(ctx, []string{"xclip", "-selection", "clipboard", "-out", "-target", "image/png"}).Output()
+	if err != nil || !bytes.Equal(out, want) {
+		t.Fatalf("xclip read %d of %d bytes: %v", len(out), len(want), err)
+	}
+	write := command(ctx, []string{"xclip", "-selection", "clipboard", "-in", "-target", "image/png"})
+	write.Stdin = bytes.NewReader(want)
+	if err := write.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readImageX11(ctx, len(want)); err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("received %d of %d bytes from xclip: %v", len(data), len(want), err)
+	}
+	if data, err := readImageX11(ctx, len(want)-1); !errors.Is(err, ErrTooLarge) || data != nil {
+		t.Fatalf("oversized image returned %d bytes: %v", len(data), err)
+	}
+	// Negotiate even if xclip offers a single non-PNG format.
+	write = command(ctx, []string{"xclip", "-selection", "clipboard", "-in", "-target", "image/jpeg"})
+	write.Stdin = bytes.NewReader(want)
+	if err := write.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readImageX11(ctx, len(want)); err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("failed to negotiate JPEG with xclip: %v", err)
 	}
 }

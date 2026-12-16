@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 )
 
@@ -18,6 +19,7 @@ var (
 	ErrLocked    = errors.New("chat bloqueado")
 	ErrRejected  = errors.New("el envío anterior fue rechazado, revisa el destino y usa una nueva clave si quieres intentarlo de nuevo")
 	ErrUnknown   = errors.New("envío sin confirmar, comprueba el chat antes de volver a enviar")
+	ErrUpload    = errors.New("no se pudo subir la imagen")
 	ErrForbidden = errors.New("operación no autorizada")
 )
 
@@ -70,12 +72,33 @@ type Message struct {
 type Media struct {
 	Thumbnail []byte `json:"-"`
 	Download  []byte `json:"-"`
+	// Input to outbox reservation only. Omitted on ordinary reads.
+	UploadSHA256 *[sha256.Size]byte `json:"-"`
 }
 
 const (
 	MaxThumbnailBytes = 64 << 10
 	MaxImageBytes     = 8 << 20
+	MaxImagePixels    = 12 << 20
+	MaxSendImageSide  = 4096
 )
+
+// ImageSender is restricted to the profile owner's terminal, like ImageSource.
+// Text is the optional caption. The JPEG never travels over the shared socket.
+type ImageSender interface {
+	SendImage(context.Context, SendRequest, []byte) (Message, error)
+}
+
+// ImageUpload is ephemeral. Only the thumbnail and an authenticated download
+// reference belong in the message index for a linked account.
+type ImageUpload struct {
+	JPEG          []byte `json:"-"`
+	Caption       string
+	Width, Height uint32
+	// Call after upload and before dispatch. A rejected or expired
+	// reservation must not send the media key to the recipient.
+	SaveReference func(context.Context, []byte) error `json:"-"`
+}
 
 // Display's zero value preserves the original, private terminal defaults.
 type Display struct {

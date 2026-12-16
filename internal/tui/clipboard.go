@@ -17,18 +17,25 @@ type desktopClipboard interface {
 }
 
 type clipboardResult struct {
-	text string
-	err  error
+	text                  string
+	err                   error
+	photo                 *draftPhoto
+	imagePaste, imageCopy bool
+	png                   []byte
 }
 
 type clipboardState struct {
-	desktop desktopClipboard
-	written <-chan clipboardResult
-	read    <-chan clipboardResult
-	cancel  context.CancelFunc
-	target  *pasteTarget
-	asked   time.Time
-	timeout <-chan time.Time
+	desktop    desktopClipboard
+	written    <-chan clipboardResult
+	read       <-chan clipboardResult
+	cancel     context.CancelFunc
+	target     *pasteTarget
+	asked      time.Time
+	timeout    <-chan time.Time
+	readSlot   chan struct{}
+	imageOnly  bool
+	copyTarget *model.Message
+	stopCopy   context.CancelFunc
 }
 
 // A desktop read can finish after a focus change or after recovery of a
@@ -38,6 +45,7 @@ type pasteTarget struct {
 	chatID     string
 	generation uint64
 	field      editor
+	photos     draftPhotos
 }
 
 func (a *app) pasteTarget() (pasteTarget, bool) {
@@ -54,6 +62,9 @@ func (a *app) pasteTarget() (pasteTarget, bool) {
 	if e := a.focusedEditor(); e != nil {
 		t.field = *e
 		t.field.left = 0 // reflow is not an edit
+		if a.focus == composer {
+			t.photos = a.drafts[a.selected.ID].photos
+		}
 	}
 	return t, true
 }
@@ -101,8 +112,9 @@ func clipboardKey(ev *tcell.EventKey) tcell.Key {
 }
 
 const (
-	desktopTimeout  = 2 * time.Second
-	terminalTimeout = 4 * time.Second
+	desktopTimeout         = 2 * time.Second
+	terminalTimeout        = 4 * time.Second
+	maxClipboardImageBytes = 50 << 20
 )
 
 func (a *app) copySelection() {
@@ -112,12 +124,13 @@ func (a *app) copySelection() {
 		return
 	}
 	c := &a.clip
-	if c.desktop == nil {
-		a.terminalCopy(text)
-		return
-	}
 	if c.written != nil {
 		a.notify("Hay una copia en curso.")
+		return
+	}
+	a.localImage = nil
+	if c.desktop == nil {
+		a.terminalCopy(text)
 		return
 	}
 	done := make(chan clipboardResult, 1)
@@ -126,7 +139,7 @@ func (a *app) copySelection() {
 	a.wg.Go(func() {
 		ctx, cancel := context.WithTimeout(a.ctx, desktopTimeout)
 		defer cancel()
-		done <- clipboardResult{text, desktop.Write(ctx, text)}
+		done <- clipboardResult{text: text, err: desktop.Write(ctx, text)}
 	})
 }
 
@@ -143,9 +156,29 @@ func (a *app) clipNotice(message string) {
 }
 
 func (a *app) copied(r clipboardResult) {
+	if r.imageCopy && a.finishImageCopy(r) {
+		return
+	}
 	a.clip.written = nil
-	if !a.chatActive() || !a.interactive() || a.layout.tooSmall {
+	if !a.active() || (!r.imageCopy && a.history.zoom != "") || !a.interactive() || a.layout.tooSmall {
 		a.clip.stopRead()
+		return
+	}
+	if r.imageCopy {
+		if r.err != nil {
+			a.clip.stopRead()
+			switch {
+			case errors.Is(r.err, clipboard.ErrTooLarge):
+				a.notify("Imagen demasiado grande para copiar.")
+			case !errors.Is(r.err, context.Canceled):
+				a.notify("No se pudo copiar la imagen completa.")
+			}
+			return
+		}
+		a.clipNotice("Imagen copiada.")
+		if a.clip.target != nil {
+			a.readClipboard()
+		}
 		return
 	}
 	if r.err != nil {
@@ -157,8 +190,10 @@ func (a *app) copied(r clipboardResult) {
 			return
 		}
 		a.terminalCopy(r.text)
-		if a.clip.target != nil {
+		if a.clip.target != nil && !a.clip.imageOnly {
 			a.requestTerminalPaste()
+		} else {
+			a.clip.stopRead()
 		}
 		return
 	}
@@ -168,11 +203,12 @@ func (a *app) copied(r clipboardResult) {
 	}
 }
 
-func (a *app) requestPaste() {
+func (a *app) requestPaste(imageOnly bool) {
 	target, ok := a.pasteTarget()
-	if !ok || a.clip.target != nil {
+	if !ok || a.clip.target != nil || imageOnly && target.focus != composer {
 		return
 	}
+	a.clip.imageOnly = imageOnly
 	a.clip.target = &target
 	// A quick Ctrl+C, Ctrl+V must not paste the previous clipboard.
 	if a.clip.written == nil {
@@ -186,18 +222,43 @@ func (a *app) readClipboard() {
 		c.stopRead()
 		return
 	}
-	if c.desktop == nil {
+	if c.desktop == nil && !c.imageOnly {
 		a.requestTerminalPaste()
 		return
 	}
 	done := make(chan clipboardResult, 1)
-	ctx, cancel := context.WithTimeout(a.ctx, desktopTimeout)
+	composing, only := c.target.focus == composer, c.imageOnly
+	timeout := desktopTimeout
+	if composing {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, timeout)
 	c.read, c.cancel = done, cancel
-	desktop := c.desktop
+	desktop, slot := c.desktop, c.readSlot
+	var local []byte
+	if only {
+		local = a.localImage
+	}
+	kitty := a.p.graphics != nil && a.p.graphics.protocol == kittyProtocol
 	a.wg.Go(func() {
 		defer cancel()
+		// A cancelled decoder may still be unwinding. Don't allocate
+		// another full raster until it finishes.
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			done <- clipboardResult{err: ctx.Err()}
+			return
+		}
+		if composing {
+			if r := readPhoto(ctx, desktop, local, only, kitty); r.imagePaste {
+				done <- r
+				return
+			}
+		}
 		text, err := desktop.Read(ctx, model.MaxTextBytes)
-		done <- clipboardResult{text, err}
+		done <- clipboardResult{text: text, err: err}
 	})
 }
 
@@ -219,11 +280,22 @@ func (c *clipboardState) stopRead() {
 		c.cancel()
 	}
 	c.target, c.cancel, c.read, c.timeout = nil, nil, nil, nil
+	c.imageOnly = false
 }
 
 func (a *app) clipboardReady(r clipboardResult) {
 	c := &a.clip
 	if c.target == nil {
+		return
+	}
+	if r.imagePaste {
+		target, local := *c.target, c.imageOnly && a.localImage != nil
+		c.stopRead()
+		if now, ok := a.pasteTarget(); ok && now == target && target.focus == composer {
+			if a.attachPhoto(r) && local {
+				a.localImage = nil
+			}
+		}
 		return
 	}
 	if c.read != nil && errors.Is(r.err, clipboard.ErrUnavailable) {

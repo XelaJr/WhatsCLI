@@ -22,16 +22,17 @@ type layout struct {
 var (
 	sectionTitles = [2]string{"Chats", "Grupos"}
 
-	footerListHints      = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Abrir"), makeHint("/ Buscar")}
-	footerFindChatHints  = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Abrir"), makeHint("Esc Limpiar")}
-	footerCopyHints      = []hintSpec{makeHint("^C Copiar"), makeHint("Esc Quitar"), makeHint("^P Ocultar"), makeHint("F1 Ayuda")}
-	footerReplyHints     = []hintSpec{makeHint("^C Copiar"), makeHint("Esc Cancelar"), makeHint("↑↓ Elegir"), makeHint("Intro Responder"), makeHint("^P Ocultar"), makeHint("F1 Ayuda")}
-	footerReadOnlyHints  = []hintSpec{makeHint("↑↓ Desplazar"), makeHint("Esc Volver")}
-	footerComposerHints  = []hintSpec{makeHint("Intro Enviar"), makeHint("^V Pegar"), makeHint("Esc Volver"), makeHint("^R Responder")}
-	footerCommonHints    = []hintSpec{makeHint("^P Ocultar"), makeHint("F1 Ayuda"), makeHint("^C Salir")}
-	footerPhotosHint     = []hintSpec{makeHint("F2 Fotos")}
-	footerTailLongHints  = []hintSpec{makeHint("F3 Privacidad"), makeHint("^F Mensajes"), makeHint("^G Chats/grupos")}
-	footerTailShortHints = []hintSpec{makeHint("F3 Foco"), makeHint("^F Mensajes"), makeHint("^G Chats/grupos")}
+	footerListHints       = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Abrir"), makeHint("/ Buscar")}
+	footerFindChatHints   = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Abrir"), makeHint("Esc Limpiar")}
+	footerCopyHints       = []hintSpec{makeHint("^C Copiar"), makeHint("Esc Quitar"), makeHint("^P Ocultar"), makeHint("F1 Ayuda")}
+	footerReplyHints      = []hintSpec{makeHint("^C Copiar"), makeHint("Esc Cancelar"), makeHint("↑↓ Elegir"), makeHint("Intro Responder"), makeHint("^P Ocultar"), makeHint("F1 Ayuda")}
+	footerReadOnlyHints   = []hintSpec{makeHint("↑↓ Desplazar"), makeHint("Esc Volver")}
+	footerPhotoDraftHints = []hintSpec{makeHint("Intro Enviar"), makeHint("^D Quitar foto"), makeHint("^V Pegar"), makeHint("F2 Fotos")}
+	footerComposerHints   = []hintSpec{makeHint("Intro Enviar"), makeHint("^V Pegar"), makeHint("Esc Volver"), makeHint("^R Responder")}
+	footerCommonHints     = []hintSpec{makeHint("^P Ocultar"), makeHint("F1 Ayuda"), makeHint("^C Salir")}
+	footerPhotosHint      = []hintSpec{makeHint("F2 Fotos")}
+	footerTailLongHints   = []hintSpec{makeHint("F3 Privacidad"), makeHint("^F Mensajes"), makeHint("^G Chats/grupos")}
+	footerTailShortHints  = []hintSpec{makeHint("F3 Foco"), makeHint("^F Mensajes"), makeHint("^G Chats/grupos")}
 )
 
 func (a *app) cachedDayBounds(now time.Time) (int64, int64, int64) {
@@ -102,7 +103,7 @@ func (a *app) tryFastComposerDraw(now time.Time) bool {
 		d = &empty
 	}
 	if d.replyTo != st.replyTo || d.replyAt != st.replyAt || d.replyExpiry != st.replyExpiry ||
-		d.pending != st.dPending || d.issue != st.dIssue || len(d.unsent) != st.dUnsentLen ||
+		d.photos != st.photos || d.pending != st.dPending || d.issue != st.dIssue || len(d.unsent) != st.dUnsentLen ||
 		(d.value != "") != st.dHadValue || d.selecting != st.dSelecting {
 		return false
 	}
@@ -136,11 +137,13 @@ func (a *app) tryFastComposerDraw(now time.Time) bool {
 }
 
 func (a *app) draw() {
+	a.checkImageCopy()
 	now := time.Now()
 	if a.tryFastComposerDraw(now) {
 		return
 	}
 	a.composerState.valid = false
+	a.composerState.photos = draftPhotos{}
 	p := a.p
 	p.begin()
 	if p.reports != nil && !p.probed && a.display.ShowMedia && a.interactive() && a.active() {
@@ -247,6 +250,7 @@ func (a *app) snapshotComposerFastState() {
 		replyTo:        d.replyTo,
 		replyAt:        d.replyAt,
 		replyExpiry:    d.replyExpiry,
+		photos:         d.photos,
 		dPending:       d.pending,
 		dIssue:         d.issue,
 		dUnsentLen:     len(d.unsent),
@@ -433,7 +437,7 @@ func (a *app) drawChat(chat model.Chat, y int, todayStart, todayEnd, yestStart i
 		switch {
 		case d.issue != "" || len(d.unsent) > 0:
 			badge, badgeRune = badge[:0], '!'
-		case d.value != "":
+		case d.value != "" || d.photos[0] != nil:
 			badge, badgeRune = badge[:0], '✎'
 		}
 	}
@@ -554,6 +558,9 @@ func (a *app) drawComposer(now time.Time) {
 		p.putElided(x, rule, width, info, infoStyle)
 		rule--
 	}
+	if d.photos[0] != nil && a.focus != findText && !a.opts.ReadOnly {
+		rule = a.drawDraftPhotos(d.photos, rule)
+	}
 	l.bodyRows = rule - 2
 	p.rule(l.mainX, rule, l.mainWidth)
 	if l.sidebar > 0 {
@@ -590,6 +597,12 @@ func (a *app) drawDraft(d *draft, lines []line, count, col, row int) {
 		hint := "Intro para escribir"
 		if a.focus == composer {
 			hint = "Escribe un mensaje…"
+			if d.photos[0] != nil {
+				hint = "Añade un pie de foto…"
+				if d.photos[1] != nil {
+					hint = "Pie para la primera foto…"
+				}
+			}
 		} else if a.selected.ID == "" {
 			hint = "Selecciona un chat"
 		}
@@ -663,6 +676,10 @@ func (a *app) drawFooter() {
 		actions = footerFindChatHints
 	case a.focus == findText || a.opts.ReadOnly:
 		actions = footerReadOnlyHints
+	case a.drafts[a.selected.ID] != nil && a.drafts[a.selected.ID].photos[0] != nil:
+		x := p.hintSpecsFrom(1, y, footerPhotoDraftHints)
+		p.hintSpecsFrom(x, y, footerCommonHints)
+		return
 	default:
 		actions = footerComposerHints
 	}
@@ -762,6 +779,13 @@ func (a *app) drawHelp() {
 		add("Ctrl+J", "Insertar un salto de línea")
 	}
 	add("Ctrl+V", "Pegar en el campo activo sin enviar")
+	if _, ok := a.api.(model.ImageSender); ok && !a.opts.ReadOnly {
+		add("F5", "Pegar solo una imagen · Hasta 4 por borrador")
+		add("Ctrl+D", "Quitar la última foto · Ctrl+U vacía el borrador")
+	}
+	if a.previews.source != nil {
+		add("", "Con F2 activo, Ctrl+C copia la foto ampliada o elegida con Ctrl+R.")
+	}
 	add("Ctrl+A", "Seleccionar todo el texto del campo")
 	add("Mayús+flechas", "Seleccionar texto · También con Mayús+Inicio o Fin")
 	add("Arrastrar", "Seleccionar texto del campo o del historial")

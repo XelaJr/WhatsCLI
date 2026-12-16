@@ -21,7 +21,7 @@ type Options struct {
 }
 
 // Run uses the terminal's alternate screen. Only an explicit copy action
-// writes selected text to the clipboard. The QR is never selectable.
+// writes to the clipboard. The QR is never selectable.
 func Run(ctx context.Context, api model.API, opts Options) error {
 	screen, err := newTerminalScreen()
 	if err != nil {
@@ -99,6 +99,7 @@ type chatView struct {
 	openWhenLoaded bool
 	history        timeline
 	drafts         map[string]*draft
+	localImage     []byte // one explicit copy for sessions without a desktop
 	drag           textDrag
 	previewCache   previewCache
 }
@@ -148,6 +149,7 @@ type composerFastState struct {
 	dUnsentLen     int
 	dHadValue      bool
 	dSelecting     bool
+	photos         draftPhotos
 	inputY         int
 	inputRows      int
 	inputWidth     int
@@ -207,6 +209,7 @@ func newApp(screen tcell.Screen, api model.API, opts Options) *app {
 	p := newPainter(screen)
 	return &app{
 		p: p, api: api, opts: opts, openPhoto: localOpener(p),
+		clip:     clipboardState{readSlot: make(chan struct{}, 1)},
 		previews: previewLoader{source: source},
 		status:   model.Status{State: "loading"},
 		reads:    make(chan snapshot, 1), sends: make(chan sendResult, 1),
