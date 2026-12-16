@@ -3,6 +3,7 @@ package tui
 import (
 	"image"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -46,6 +47,8 @@ type timeline struct {
 	anchorOffset   int32
 	anchorPreview  int32
 	expires        int64
+	rev            uint64
+	pruned         bool
 	previews       map[string]*preview
 	previewHeight  int
 	previewCell    image.Point
@@ -56,7 +59,7 @@ type timeline struct {
 	detail         imageDetail
 }
 
-func (h *timeline) invalidate() {
+func (h *timeline) saveAnchor() {
 	if i := len(h.rows) - h.scroll - 1; h.scroll > 0 && i >= 0 {
 		r := h.rows[i]
 		h.anchorID, h.anchorOffset = h.items[r.item].ID, r.start
@@ -67,17 +70,146 @@ func (h *timeline) invalidate() {
 			h.anchorPreview = r.end + 1
 		}
 	}
+}
+
+func (h *timeline) invalidate() {
+	h.saveAnchor()
 	h.rows, h.bodies, h.clocks, h.authors, h.authorCells = nil, nil, nil, nil, nil
 	h.width, h.authorWidth, h.expires = 0, 0, 0
+	h.rev++
+}
+
+// invalidateLayout drops only width/preview-dependent rows while preserving
+// already-sanitized bodies, clocks, and authors across resizes and F2 toggles.
+func (h *timeline) invalidateLayout() {
+	h.saveAnchor()
+	if cap(h.rows) <= 4096 {
+		h.rows = h.rows[:0]
+	} else {
+		h.rows = nil
+	}
+	h.width = 0
+	h.rev++
+}
+
+func sameVisualMessage(a, b model.Message) bool {
+	return a.ID == b.ID && a.ChatID == b.ChatID && a.Timestamp == b.Timestamp &&
+		a.Kind == b.Kind && a.Text == b.Text && a.ReplyTo == b.ReplyTo &&
+		a.Edited == b.Edited && a.ExpiresAt == b.ExpiresAt &&
+		a.MediaMissing == b.MediaMissing && a.FromMe == b.FromMe &&
+		a.SenderID == b.SenderID && a.Sender == b.Sender
 }
 
 func (h *timeline) set(page model.Messages) {
 	h.loading, h.next = false, page.Next
-	if !slices.Equal(h.items, page.Items) {
-		h.invalidate()
-		h.items = page.Items
-		h.prunePreviews()
+	if slices.Equal(h.items, page.Items) {
+		return
 	}
+	// Fast path 1: only non-layout fields changed (e.g. delivery/read receipts).
+	if len(h.items) == len(page.Items) && len(h.items) > 0 {
+		visualSame := true
+		for i := range h.items {
+			if !sameVisualMessage(h.items[i], page.Items[i]) {
+				visualSame = false
+				break
+			}
+		}
+		if visualSame {
+			h.items = page.Items
+			h.rev++
+			return
+		}
+	}
+	// Fast path 2: pure tail append at the same layout width (incoming live messages).
+	if h.width > 0 && len(h.items) > 0 && len(page.Items) > len(h.items) && len(h.bodies) == len(h.items) {
+		prefixSame := true
+		for i := range h.items {
+			if !sameVisualMessage(h.items[i], page.Items[i]) {
+				prefixSame = false
+				break
+			}
+		}
+		if prefixSame {
+			oldLen := len(h.items)
+			h.items = page.Items
+			nowUnix := time.Now().Unix()
+			if h.expires == 0 || h.expires > nowUnix {
+				h.appendTail(oldLen, nowUnix)
+				h.rev++
+				return
+			}
+		}
+	}
+	h.invalidate()
+	h.items = page.Items
+	h.prunePreviews()
+}
+
+func (h *timeline) appendTail(from int, nowUnix int64) {
+	var prevStart, prevEnd int64
+	hasPrev := false
+	for j := from - 1; j >= 0; j-- {
+		m := h.items[j]
+		if m.ExpiresAt > 0 && m.ExpiresAt <= nowUnix {
+			continue
+		}
+		prevStart, prevEnd = dayBounds(time.Unix(m.Timestamp, 0))
+		hasPrev = true
+		break
+	}
+	oldRows := len(h.rows)
+	h.bodies = slices.Grow(h.bodies, len(h.items)-from)
+	for i := from; i < len(h.items); i++ {
+		m := h.items[i]
+		if m.ExpiresAt > 0 && m.ExpiresAt <= nowUnix {
+			h.bodies = append(h.bodies, "")
+			continue
+		}
+		if m.ExpiresAt > 0 && (h.expires == 0 || m.ExpiresAt < h.expires) {
+			h.expires = m.ExpiresAt
+		}
+		if !hasPrev || m.Timestamp < prevStart || m.Timestamp >= prevEnd {
+			h.rows = append(h.rows, row{item: int32(i), start: dateRow})
+			prevStart, prevEnd = dayBounds(time.Unix(m.Timestamp, 0))
+			hasPrev = true
+		}
+		body := formatBody(m)
+		h.bodies = append(h.bodies, body)
+		h.appendWrapped(int32(i), body, h.width, false)
+		if h.previewHeight > 0 && !m.MediaMissing && (m.Kind == "image" || m.Kind == "sticker") {
+			h.appendPreview(i, h.width, false)
+		}
+	}
+	if h.clocks != nil {
+		h.clocks = slices.Grow(h.clocks, len(h.items)-from)
+		for i := from; i < len(h.items); i++ {
+			h.clocks = append(h.clocks, formatHHMM(h.items[i].Timestamp))
+		}
+	}
+	if h.authors != nil {
+		// Force lazy recompute on next ensureLabels (keeps authorWidth check clean).
+		h.authors, h.authorCells = nil, nil
+	}
+	if h.scroll > 0 {
+		h.scroll += len(h.rows) - oldRows
+	}
+}
+
+func formatBody(m model.Message) string {
+	if m.Kind == "deleted" {
+		return "Mensaje eliminado"
+	}
+	body := plain(m.Text, true)
+	if m.ReplyTo != "" && m.Edited {
+		return "↳ " + body + "  (editado)"
+	}
+	if m.ReplyTo != "" {
+		return "↳ " + body
+	}
+	if m.Edited {
+		return body + "  (editado)"
+	}
+	return body
 }
 
 func dayBounds(t time.Time) (start, end int64) {
@@ -106,20 +238,37 @@ func formatDDMM(t time.Time) clockBytes {
 func (h *timeline) prepare(width, height int, now time.Time) {
 	width = max(2, width)
 	nowUnix := now.Unix()
-	if h.width != width || (h.expires > 0 && h.expires <= nowUnix) {
-		h.invalidate()
+	expired := h.expires > 0 && h.expires <= nowUnix
+	if h.width != width || expired {
+		if expired {
+			h.invalidate()
+		} else {
+			h.invalidateLayout()
+		}
 		h.width = width
-		h.bodies = make([]string, len(h.items))
+		reuseBodies := len(h.bodies) == len(h.items) && !expired
+		if !reuseBodies {
+			h.bodies = make([]string, len(h.items))
+		}
 		n := len(h.items) * 2
 		for _, m := range h.items {
-			n += strings.Count(m.Text, "\n") + len(m.Text)/width
+			if len(m.Text) > 64 {
+				n += strings.Count(m.Text, "\n") + len(m.Text)/width
+			}
 		}
-		h.rows = make([]row, 0, n)
+		if cap(h.rows) >= n {
+			h.rows = h.rows[:0]
+		} else {
+			h.rows = make([]row, 0, n)
+		}
 		var prevStart, prevEnd int64
 		hasPrev := false
 		for i, m := range h.items {
 			if m.ExpiresAt > 0 && m.ExpiresAt <= nowUnix {
-				delete(h.previews, m.ID)
+				if _, had := h.previews[m.ID]; had {
+					delete(h.previews, m.ID)
+					h.pruned = true
+				}
 				continue
 			}
 			if m.ExpiresAt > 0 && (h.expires == 0 || m.ExpiresAt < h.expires) {
@@ -134,18 +283,12 @@ func (h *timeline) prepare(width, height int, now time.Time) {
 				hasPrev = true
 			}
 			var body string
-			if m.Kind == "deleted" {
-				body = "Mensaje eliminado"
+			if reuseBodies {
+				body = h.bodies[i]
 			} else {
-				body = plain(m.Text, true)
-				if m.ReplyTo != "" {
-					body = "↳ " + body
-				}
-				if m.Edited {
-					body += "  (editado)"
-				}
+				body = formatBody(m)
+				h.bodies[i] = body
 			}
-			h.bodies[i] = body
 			anchored := h.anchorID != "" && m.ID == h.anchorID
 			h.appendWrapped(int32(i), body, width, anchored)
 			if h.previewHeight > 0 && !m.MediaMissing && (m.Kind == "image" || m.Kind == "sticker") {
@@ -171,6 +314,27 @@ func (h *timeline) appendWrapped(item int32, text string, width int, hasAnchor b
 	state := -1
 	anchorOffset := h.anchorOffset
 	for i < n {
+		// Tight inner ASCII scan while strictly under line width.
+		if state == -1 && col < width {
+			for i < n && col < width {
+				b := text[i]
+				if b >= ' ' && b <= '~' {
+					if i+1 < n && text[i+1] >= utf8.RuneSelf && text[i+1] != 0xc3 {
+						break
+					}
+					i++
+					col++
+					if b == ' ' && i-start > 1 {
+						breakAt = i
+					}
+					continue
+				}
+				break
+			}
+			if i >= n {
+				break
+			}
+		}
 		b := text[i]
 		if b == '\n' {
 			rows = append(rows, row{item, int32(start), int32(i)})
@@ -188,8 +352,9 @@ func (h *timeline) appendWrapped(item int32, text string, width int, hasAnchor b
 				oldLen := len(rows)
 				rows = slices.Grow(rows, run)[:oldLen+run]
 				dst := rows[oldLen : oldLen+run]
+				base := int32(i)
 				for k := range dst {
-					pos := int32(i + k)
+					pos := base + int32(k)
 					dst[k] = row{item, pos, pos}
 				}
 				i = j
@@ -200,7 +365,7 @@ func (h *timeline) appendWrapped(item int32, text string, width int, hasAnchor b
 		var step, w, next int
 		var isSpace bool
 		if b < utf8.RuneSelf {
-			if b >= ' ' && b <= '~' && (i+1 == n || text[i+1] < utf8.RuneSelf || text[i+1] == 0xc3) {
+			if b >= ' ' && b <= '~' && (i+1 == n || text[i+1] < utf8.RuneSelf || text[i+1] == 0xc3 || text[i+1] == 0xf0) {
 				step, w, next = 1, 1, -1
 				isSpace = b == ' '
 			} else if _, sz, ok := nextSafeSingleCell(text, i); ok && canFollowDirectly(text, i+sz) {
@@ -212,7 +377,7 @@ func (h *timeline) appendWrapped(item int32, text string, width int, hasAnchor b
 				step = len(g)
 				isSpace = g == " "
 			}
-		} else if b == 0xc3 && i+1 < n && text[i+1]&0xc0 == 0x80 && (i+2 == n || text[i+2] < utf8.RuneSelf || text[i+2] == 0xc3) {
+		} else if b == 0xc3 && i+1 < n && text[i+1]&0xc0 == 0x80 && (i+2 == n || text[i+2] < utf8.RuneSelf || text[i+2] == 0xc3 || text[i+2] == 0xf0) {
 			step, w, next = 2, 1, -1
 		} else if _, sz, ok := nextSafeSingleCell(text, i); ok && canFollowDirectly(text, i+sz) {
 			step, w, next = sz, 1, -1
@@ -257,13 +422,22 @@ func (h *timeline) appendWrapped(item int32, text string, width int, hasAnchor b
 }
 
 func (h *timeline) ensureLabels(chat model.Chat, nameWidth int) {
-	if h.clocks == nil {
+	if len(h.clocks) != len(h.items) {
 		h.clocks = make([]clockBytes, len(h.items))
+		var lastMin int64 = -1
+		var lastClk clockBytes
 		for i, m := range h.items {
-			h.clocks[i] = formatHHMM(m.Timestamp)
+			minBucket := m.Timestamp / 60
+			if minBucket == lastMin {
+				h.clocks[i] = lastClk
+			} else {
+				lastClk = formatHHMM(m.Timestamp)
+				lastMin = minBucket
+				h.clocks[i] = lastClk
+			}
 		}
 	}
-	if h.authors != nil && h.authorWidth == nameWidth &&
+	if len(h.authors) == len(h.items) && h.authorWidth == nameWidth &&
 		h.authorChatID == chat.ID && h.authorChatName == chat.Name && h.authorGroup == chat.Group {
 		return
 	}
@@ -276,6 +450,15 @@ func (h *timeline) ensureLabels(chat model.Chat, nameWidth int) {
 	var dmAuthor string
 	var dmCells int
 	dmCached := false
+	type authorKey struct{ id, name string }
+	type authorVal struct {
+		label string
+		cells int
+	}
+	var groupCache map[authorKey]authorVal
+	if chat.Group {
+		groupCache = make(map[authorKey]authorVal, 16)
+	}
 	for i, m := range h.items {
 		if m.FromMe {
 			h.authors[i] = "Tú"
@@ -292,6 +475,20 @@ func (h *timeline) ensureLabels(chat model.Chat, nameWidth int) {
 			h.authorCells[i] = dmCells
 			continue
 		}
+		if groupCache != nil {
+			key := authorKey{m.SenderID, m.Sender}
+			if cached, ok := groupCache[key]; ok {
+				h.authors[i] = cached.label
+				h.authorCells[i] = cached.cells
+				continue
+			}
+			a := authorLabel(m, chat, nameWidth)
+			c := cells(a)
+			groupCache[key] = authorVal{a, c}
+			h.authors[i] = a
+			h.authorCells[i] = c
+			continue
+		}
 		a := authorLabel(m, chat, nameWidth)
 		h.authors[i] = a
 		h.authorCells[i] = cells(a)
@@ -301,12 +498,25 @@ func (h *timeline) ensureLabels(chat model.Chat, nameWidth int) {
 func (h *timeline) content(r row) string { return h.bodies[r.item][r.start:r.end] }
 
 func (h *timeline) revealReply(height int) {
-	for i, r := range h.rows {
-		if r.start < 0 || h.items[r.item].ID != h.reply {
-			continue
+	target := int32(-1)
+	for i := range h.items {
+		if h.items[i].ID == h.reply {
+			target = int32(i)
+			break
 		}
-		h.scroll = min(len(h.rows)-i-1, max(h.scroll, len(h.rows)-i-height))
+	}
+	if target < 0 {
 		return
+	}
+	// h.rows is ordered monotonically by r.item; binary search in O(log R).
+	i := sort.Search(len(h.rows), func(j int) bool {
+		return h.rows[j].item >= target
+	})
+	for ; i < len(h.rows) && h.rows[i].item == target; i++ {
+		if h.rows[i].start >= 0 {
+			h.scroll = min(len(h.rows)-i-1, max(h.scroll, len(h.rows)-i-height))
+			return
+		}
 	}
 }
 
@@ -417,9 +627,12 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 			cell = image.Pt(10, 20)
 		}
 	}
-	if h.previewHeight != previewHeight || h.previewCell != cell {
-		h.invalidate()
+	if h.previewHeight != previewHeight || h.previewCell != cell || h.monochrome != p.monochrome {
+		h.invalidateLayout()
 		h.previewHeight, h.previewCell, h.monochrome = previewHeight, cell, p.monochrome
+		if previewHeight > 0 {
+			a.hydrateHistoryPreviews()
+		}
 	}
 	h.prepare(bodyWidth, l.bodyRows, now)
 	if a.focus == selectReply {
@@ -478,6 +691,14 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 				entry.visible = true
 			}
 			if entry.ready() {
+				// Lazily rasterize text-terminal half-block tiles only when visible.
+				if (p.graphics == nil || entry.native == nil) && entry.image != nil {
+					need := entry.tile.cols * entry.tile.rows
+					if len(entry.tile.cells) != need || entry.tile.mono != p.monochrome {
+						cols, rows := inlineBounds(entry.message.Kind, h.width, h.previewHeight)
+						entry.tile.resize(entry, cols, rows, p.monochrome)
+					}
+				}
 				h.addArea(m.ID, bodyX, y, entry.tile.cols)
 				p.imageRow(bodyX, y, entry, &entry.tile, int(r.end))
 			} else {
@@ -498,8 +719,8 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 		}
 		right := p.put(bodyX, y, bodyWidth, h.content(r), style)
 		if previewHeight > 0 && m.MediaMissing && int(r.end) == len(h.bodies[r.item]) {
-			note := " · " + a.missingMediaLabel(m, now)
-			if left := bodyX + bodyWidth - right; left >= cells(note) {
+			note, noteW := a.missingMediaNote(m, now)
+			if left := bodyX + bodyWidth - right; left >= noteW {
 				p.put(right, y, left, note, p.mutedItalic)
 			}
 		}

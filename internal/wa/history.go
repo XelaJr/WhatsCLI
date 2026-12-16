@@ -1,7 +1,6 @@
 package wa
 
 import (
-	"slices"
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
@@ -19,7 +18,20 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 	}
 	b := model.Batch{History: true}
 	checkpoint := func() bool {
-		return c.ctx.Err() == nil && (size(&b) < batchSize || c.flush(&b))
+		return c.ctx.Err() == nil && (!batchFull(&b) || c.flush(&b))
+	}
+	var ownPNID string
+	ownPNResolved := false
+	getOwnPNID := func() string {
+		if !ownPNResolved {
+			ownPNResolved = true
+			if c.wa != nil && c.wa.Store != nil {
+				if ownPN := normalized(c.wa.Store.GetJID()); ownPN.Server == types.DefaultUserServer {
+					ownPNID = ownPN.User + "@" + ownPN.Server
+				}
+			}
+		}
+		return ownPNID
 	}
 	for _, pair := range h.GetPhoneNumberToLidMappings() {
 		c.resolve(&b, parseAddress(pair.GetLidJID()), parseAddress(pair.GetPnJID()))
@@ -73,29 +85,145 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 				}
 				continue
 			}
-			meta := c.historyChat(conversation, chat)
+			var dmKnown label
+			if id.Server != types.GroupServer {
+				dmKnown = c.book.lookup(chat)
+			}
+			meta := c.historyChat(conversation, chat, dmKnown)
 			b.Chats = append(b.Chats, meta)
 			chatID := meta.ID
-			var dmKnown label
-			var dmDefault string
-			if !meta.Group {
-				dmKnown = c.book.lookup(chat)
-				dmDefault = nameFromKnown(chat, dmKnown, meta.Name).name
-			}
+			chatOK := !chat.IsEmpty()
+			dmDefault := meta.Name
+			isGroup := id.Server == types.GroupServer
+			var participants map[string]resolvedParticipant
 			// WhatsApp sends the newest message first. Keep equal-timestamp
 			// items ordered with the oldest inserted first.
-			for i, item := range slices.Backward(conversation.GetMessages()) {
-				if !checkpoint() {
+			msgs := conversation.GetMessages()
+			for i := len(msgs) - 1; i >= 0; i-- {
+				if batchFull(&b) {
+					if !c.flush(&b) {
+						return false
+					}
+				} else if i&63 == 0 && c.ctx.Err() != nil {
 					return false
 				}
-				web := item.GetMessage()
+				web := msgs[i].GetMessage()
 				if web == nil || web.GetIgnore() || web.GetQuarantinedMessage() != nil {
 					continue
 				}
 				if b.Messages == nil {
-					b.Messages = make([]model.Message, 0, min(i+1, batchSize-size(&b)))
+					b.Messages = make([]model.Message, 0, min(i+1, batchSize))
 				}
-				c.historyMessage(&b, web, id, chat, chatID, meta.Name, dmKnown, dmDefault)
+				// Inline fast path for plain unwrapped Conversation messages
+				// (incoming DM, outgoing FromMe, and incoming group via participant cache).
+				if raw := web.Message; raw != nil && raw.Conversation != nil && *raw.Conversation != "" &&
+					raw.ExtendedTextMessage == nil && raw.MessageContextInfo == nil && raw.ProtocolMessage == nil &&
+					raw.LimitSharingMessage == nil && raw.Acp2SettingMessage == nil &&
+					raw.DeviceSentMessage == nil && raw.BotInvokeMessage == nil && raw.EphemeralMessage == nil &&
+					!singleView(raw) &&
+					raw.SpoilerMessage == nil && raw.BotForwardedMessage == nil && raw.GroupMentionedMessage == nil &&
+					raw.AudioStickerMessage == nil && raw.LottieStickerMessage == nil &&
+					raw.DocumentWithCaptionMessage == nil && raw.EditedMessage == nil &&
+					web.MessageStubType == nil &&
+					web.EphemeralExpirationTimestamp == nil && web.EphemeralDuration == nil && web.EphemeralStartTimestamp == nil {
+					key := web.Key
+					fromMe := key != nil && key.FromMe != nil && *key.FromMe
+					mid := ""
+					if key != nil && key.ID != nil {
+						mid = *key.ID
+					}
+					var ts int64
+					if web.MessageTimestamp != nil {
+						ts = int64(*web.MessageTimestamp)
+					}
+					if !fromMe && !isGroup {
+						if chatOK && validMessageID(mid) && ts > 0 {
+							senderName := dmDefault
+							if dmKnown.priority < 3 && web.PushName != nil && *web.PushName != "" {
+								if trimmed := first(*web.PushName); trimmed != "" {
+									senderName = trimmed
+								}
+							}
+							b.Messages = append(b.Messages, model.Message{
+								ID:        mid,
+								ChatID:    chatID,
+								SenderID:  chatID,
+								Sender:    senderName,
+								Timestamp: ts,
+								Kind:      "text",
+								Text:      clipped(*raw.Conversation, model.MaxTextBytes),
+							})
+						}
+						continue
+					}
+					if fromMe {
+						if id.Server != types.HiddenUserServer && web.GetOriginalSelfAuthorUserJIDString() == "" {
+							if own := getOwnPNID(); own != "" {
+								if chatOK && validMessageID(mid) && ts > 0 {
+									b.Messages = append(b.Messages, model.Message{
+										ID:        mid,
+										ChatID:    chatID,
+										SenderID:  own,
+										Sender:    "Tú",
+										FromMe:    true,
+										Timestamp: ts,
+										Kind:      "text",
+										Text:      clipped(*raw.Conversation, model.MaxTextBytes),
+										Status:    sentStatus(web),
+									})
+								}
+								continue
+							}
+						}
+					} else {
+						// Incoming group message fast path via per-conversation participant cache.
+						rawParticipant := web.GetParticipant()
+						if rawParticipant == "" && key != nil && key.Participant != nil {
+							rawParticipant = *key.Participant
+						}
+						// Resolving a participant can add a persistent alias to the batch.
+						if rawParticipant == "" || !chatOK || !validMessageID(mid) || ts <= 0 {
+							continue
+						}
+						p, ok := participants[rawParticipant]
+						if !ok {
+							if participants == nil {
+								participants = make(map[string]resolvedParticipant, 16)
+							}
+							if parsed, err := types.ParseJID(rawParticipant); err == nil {
+								if sender := c.resolve(&b, parsed, types.EmptyJID); !sender.IsEmpty() && sender.Server != types.GroupServer {
+									known := c.book.lookup(sender)
+									p = resolvedParticipant{
+										valid:     true,
+										senderID:  sender.User + "@" + sender.Server,
+										known:     known,
+										defaultNm: nameFromKnown(sender, known, "").name,
+									}
+								}
+							}
+							participants[rawParticipant] = p
+						}
+						if p.valid {
+							senderName := p.defaultNm
+							if p.known.priority < 3 && web.PushName != nil && *web.PushName != "" {
+								if trimmed := first(*web.PushName); trimmed != "" {
+									senderName = trimmed
+								}
+							}
+							b.Messages = append(b.Messages, model.Message{
+								ID:        mid,
+								ChatID:    chatID,
+								SenderID:  p.senderID,
+								Sender:    senderName,
+								Timestamp: ts,
+								Kind:      "text",
+								Text:      clipped(*raw.Conversation, model.MaxTextBytes),
+							})
+						}
+						continue
+					}
+				}
+				c.historyMessageSlow(&b, web, id, chat, chatID, meta.Name, dmKnown)
 			}
 			if !checkpoint() {
 				return false
@@ -113,49 +241,20 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 	return true
 }
 
-func (c *Client) historyMessage(b *model.Batch, web *waWeb.WebMessageInfo, id, chat types.JID, chatID, name string, dmKnown label, dmDefault string) {
+type resolvedParticipant struct {
+	valid     bool
+	senderID  string
+	known     label
+	defaultNm string
+}
+
+func (c *Client) historyMessageSlow(b *model.Batch, web *waWeb.WebMessageInfo, id, chat types.JID, chatID, name string, dmKnown label) {
 	if id.Server == types.GroupServer || web.GetKey().GetFromMe() {
 		// The original address determines how to resolve group members
 		// and our own device aliases; merge only after parsing.
 		if evt, err := c.wa.ParseWebMessage(id, web); err == nil {
 			c.projectWithID(b, evt, chat, chatID, false, label{})
 		}
-		return
-	}
-	// Fast path for plain unwrapped incoming DM conversation messages: avoids
-	// allocating/unwrapping a full transport event and per-message book locks.
-	if raw := web.Message; raw != nil && raw.Conversation != nil && *raw.Conversation != "" &&
-		raw.ExtendedTextMessage == nil && raw.MessageContextInfo == nil && raw.ProtocolMessage == nil &&
-		raw.LimitSharingMessage == nil && raw.Acp2SettingMessage == nil &&
-		raw.DeviceSentMessage == nil && raw.BotInvokeMessage == nil && raw.EphemeralMessage == nil &&
-		raw.ViewOnceMessage == nil && raw.ViewOnceMessageV2 == nil && raw.ViewOnceMessageV2Extension == nil &&
-		raw.SpoilerMessage == nil && raw.BotForwardedMessage == nil && raw.GroupMentionedMessage == nil &&
-		raw.AudioStickerMessage == nil && raw.LottieStickerMessage == nil &&
-		raw.DocumentWithCaptionMessage == nil && raw.EditedMessage == nil &&
-		web.MessageStubType == nil &&
-		web.EphemeralExpirationTimestamp == nil && web.EphemeralDuration == nil && web.EphemeralStartTimestamp == nil {
-		mid := web.GetKey().GetID()
-		ts := int64(web.GetMessageTimestamp())
-		if chat.IsEmpty() || !validMessageID(mid) || ts <= 0 {
-			return
-		}
-		senderName := dmDefault
-		if dmKnown.priority < 3 {
-			if push := web.GetPushName(); push != "" {
-				if trimmed := first(push); trimmed != "" {
-					senderName = trimmed
-				}
-			}
-		}
-		b.Messages = append(b.Messages, model.Message{
-			ID:        mid,
-			ChatID:    chatID,
-			SenderID:  chatID,
-			Sender:    senderName,
-			Timestamp: ts,
-			Kind:      "text",
-			Text:      clipped(*raw.Conversation, model.MaxTextBytes),
-		})
 		return
 	}
 	// In an incoming DM the participant is always the peer. Keep this
@@ -172,10 +271,14 @@ func (c *Client) historyMessage(b *model.Batch, web *waWeb.WebMessageInfo, id, c
 	c.projectWithID(b, evt.UnwrapRaw(), chat, chatID, true, dmKnown)
 }
 
-func (c *Client) historyChat(conv *waHistorySync.Conversation, id types.JID) model.Chat {
+func (c *Client) historyChat(conv *waHistorySync.Conversation, id types.JID, known label) model.Chat {
 	ts := timestamp(int64(conv.GetLastMsgTimestamp()), int64(conv.GetConversationTimestamp()))
+	var chatID string
+	if !id.IsEmpty() {
+		chatID = id.User + "@" + id.Server
+	}
 	chat := model.Chat{
-		ID: id.String(), Group: id.Server == types.GroupServer, Timestamp: ts,
+		ID: chatID, Group: id.Server == types.GroupServer, Timestamp: ts,
 		Unread: int(conv.GetUnreadCount()),
 	}
 	if conv.GetMarkedAsUnread() && chat.Unread == 0 {
@@ -192,7 +295,7 @@ func (c *Client) historyChat(conv *waHistorySync.Conversation, id types.JID) mod
 			chat.Name, chat.NamePriority = name, 2
 		}
 	} else {
-		l := c.book.name(id, name)
+		l := nameFromKnown(id, known, name)
 		chat.Name, chat.NamePriority = l.name, l.priority
 	}
 	return chat

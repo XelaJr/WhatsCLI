@@ -187,3 +187,70 @@ func TestOverlappingHistoryKeepsOnlyMatchingMedia(t *testing.T) {
 		}
 	}
 }
+
+func TestExpiredDuplicateInMediaBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		history bool
+		unread  int
+	}{{"history", true, 0}, {"live", false, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			photo := inbound(directID, "photo", "temporal", 100)
+			photo.Kind = "image"
+			photo.Media = &model.Media{Thumbnail: []byte("private")}
+			// A fuller copy can supply a timer missing from the first one.
+			expired := photo
+			expired.Media, expired.ExpiresAt = nil, 101
+			text := inbound(directID, "text", "visible", 99)
+			apply(t, s, model.Batch{History: tc.history, Messages: []model.Message{photo, text, expired}})
+			apply(t, s, model.Batch{History: true, Messages: []model.Message{photo}})
+			searchIDs(t, s, directID, "", text.ID)
+			searchIDs(t, s, "", photo.Text)
+			assertNoMedia(t, s, photo)
+			if c := chat(t, s, directID); c.Preview != text.Text || c.Unread != tc.unread {
+				t.Fatalf("expired duplicate affected preview or badge: %+v", c)
+			}
+		})
+	}
+}
+
+func TestMediaMigrationFromV3(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(testutil.PrivateDir(t), "v3.db")
+	key := testKey()
+	s := openTest(t, path, key)
+	photo := inbound(directID, "photo", "playa", 100)
+	photo.Kind = "image"
+	missing := photo
+	missing.ID = "missing"
+	photo.Media = &model.Media{Thumbnail: []byte("private")}
+	apply(t, s, model.Batch{Messages: []model.Message{photo, missing}})
+	// v0.2.1 stored attachment presence only in wc_media.
+	if _, err := s.DB().ExecContext(ctx, `
+		DROP TRIGGER wc_media_remove;
+		ALTER TABLE wc_messages DROP COLUMN has_media;
+		CREATE TRIGGER wc_media_remove AFTER UPDATE OF kind ON wc_messages
+		WHEN OLD.kind IN ('image','sticker') AND NEW.kind<>OLD.kind BEGIN
+			DELETE FROM wc_media WHERE seq=OLD.seq;
+		END;
+		DROP INDEX wc_chats_meta;
+		DROP INDEX wc_messages_sender_nonempty;
+		CREATE INDEX wc_messages_sender ON wc_messages(sender_id);
+		PRAGMA user_version=3;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTest(t, path, key)
+	if message(t, s, directID, photo.ID).MediaMissing || !message(t, s, directID, missing.ID).MediaMissing {
+		t.Fatal("incorrect attachment presence after schema upgrade")
+	}
+	if got, err := s.Media(ctx, photo); err != nil || !bytes.Equal(got.Thumbnail, photo.Media.Thumbnail) {
+		t.Fatal("lost attachment after schema upgrade", err)
+	}
+	searchIDs(t, s, "", "playa", photo.ID, missing.ID)
+	apply(t, s, model.Batch{Messages: []model.Message{{ChatID: directID, ID: photo.ID, Kind: "deleted", Timestamp: 120}}})
+	assertNoMedia(t, s, photo)
+}

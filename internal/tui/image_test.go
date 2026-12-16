@@ -6,9 +6,11 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	"io"
 	"slices"
 	"testing"
 
+	"github.com/XelaJr/WhatsCLI/internal/demo"
 	"github.com/XelaJr/WhatsCLI/internal/model"
 	"github.com/gdamore/tcell/v2"
 )
@@ -132,4 +134,109 @@ func FuzzDecodePreview(f *testing.F) {
 			}
 		}
 	})
+}
+
+func BenchmarkDecodeThumbnailPhoto(b *testing.B) {
+	ctx := b.Context()
+	full, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:faro"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if img := decodeThumbnail(ctx, full, image.Pt(432, 240)); img == nil {
+			b.Fatal("nil thumbnail")
+		}
+	}
+}
+
+func BenchmarkDecodeThumbnailSticker(b *testing.B) {
+	ctx := b.Context()
+	full, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:corazon"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if img := decodeThumbnail(ctx, full, image.Pt(144, 160)); img == nil {
+			b.Fatal("nil sticker thumbnail")
+		}
+	}
+}
+
+func BenchmarkEncodeTerminalPhotoFull(b *testing.B) {
+	ctx := b.Context()
+	full, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:faro"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	src := decodeImage(ctx, full)
+	b.ReportAllocs()
+	for b.Loop() {
+		if img := encodeTerminalImage(ctx, src); img == nil {
+			b.Fatal("nil terminal image")
+		}
+	}
+}
+
+func BenchmarkEncodeTerminalStickerFull(b *testing.B) {
+	ctx := b.Context()
+	full, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:corazon"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	src := decodeImage(ctx, full)
+	b.ReportAllocs()
+	for b.Loop() {
+		if img := encodeTerminalImage(ctx, src); img == nil {
+			b.Fatal("nil terminal sticker")
+		}
+	}
+}
+
+func BenchmarkEncodeTerminalInlineThumb(b *testing.B) {
+	ctx := b.Context()
+	full, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:faro"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	mini := decodeThumbnail(ctx, full, image.Pt(360, 240))
+	b.ReportAllocs()
+	for b.Loop() {
+		if img := encodeTerminalImage(ctx, mini); img == nil {
+			b.Fatal("nil inline thumb")
+		}
+	}
+}
+
+func BenchmarkKittyTransmitFullPhoto(b *testing.B) {
+	ctx := b.Context()
+	full, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:faro"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	pic := encodeTerminalImage(ctx, decodeImage(ctx, full))
+	b.ReportAllocs()
+	for b.Loop() {
+		tx := transmission{id: 1, terminalImage: pic}
+		for tx.offset < len(tx.data) {
+			if err := tx.write(io.Discard, burstBytes); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+func BenchmarkImageTileResize(b *testing.B) {
+	ctx := b.Context()
+	full, err := (demo.Transport{}).DownloadImage(ctx, []byte("demo:faro"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	entry := &preview{image: decodePreview(ctx, full)}
+	b.ReportAllocs()
+	for b.Loop() {
+		var tile imageTile
+		tile.resize(entry, 80, 24, false)
+	}
 }

@@ -23,15 +23,27 @@ func cursorCipher() (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(block)
 }
 
-func scope(q model.MessageQuery) []byte {
-	return []byte(q.ChatID + "\x00" + q.Query)
+func appendScope(dst []byte, q model.MessageQuery) []byte {
+	dst = append(dst, q.ChatID...)
+	dst = append(dst, 0)
+	return append(dst, q.Query...)
 }
 
 func (t tools) seal(q model.MessageQuery, cursor string) string {
 	if cursor == "" || t.policy.All {
 		return cursor
 	}
-	data := t.cipher.Seal(nil, nil, []byte(cursor), scope(q))
+	var aadBuf [384]byte
+	aad := appendScope(aadBuf[:0], q)
+	var ptBuf [128]byte
+	pt := append(ptBuf[:0], cursor...)
+	var ctBuf [192]byte
+	data := t.cipher.Seal(ctBuf[:0], nil, pt, aad)
+	var encBuf [256]byte
+	if n := base64.RawURLEncoding.EncodedLen(len(data)); n <= len(encBuf) {
+		base64.RawURLEncoding.Encode(encBuf[:n], data)
+		return string(encBuf[:n])
+	}
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
@@ -42,11 +54,17 @@ func (t tools) unseal(q model.MessageQuery) (string, error) {
 	if len(q.Cursor) > 256 || len(q.Query) > 256 {
 		return "", model.ErrInvalid
 	}
-	data, err := base64.RawURLEncoding.Strict().DecodeString(q.Cursor)
+	var srcBuf [256]byte
+	src := append(srcBuf[:0], q.Cursor...)
+	var ctBuf [256]byte
+	n, err := base64.RawURLEncoding.Strict().Decode(ctBuf[:], src)
 	if err != nil {
 		return "", model.ErrInvalid
 	}
-	value, err := t.cipher.Open(nil, nil, data, scope(q))
+	var aadBuf [384]byte
+	aad := appendScope(aadBuf[:0], q)
+	var ptBuf [256]byte
+	value, err := t.cipher.Open(ptBuf[:0], nil, ctBuf[:n], aad)
 	if err != nil {
 		return "", model.ErrInvalid
 	}

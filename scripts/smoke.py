@@ -153,6 +153,25 @@ def mcp(base, writable):
         assert not p.stderr.read()
 
 
+def mcp_legacy_batch(base):
+    # Older negotiated protocols allow an array of calls in one frame.
+    with process(base, "mcp", "--allow-chat", ID) as p:
+        def send(message):
+            p.stdin.write(json.dumps(message).encode() + b"\n")
+
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "checks", "version": "1"},
+        }})
+        assert json.loads(read_line(p.stdout))["result"]["protocolVersion"] == "2025-03-26"
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send([{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in (2, 3)])
+        replies = json.loads(read_line(p.stdout))
+        assert {r["id"] for r in replies if "result" in r} == {2, 3}
+        p.stdin.close()
+        assert p.wait(timeout=5) == 0 and not p.stderr.read()
+
+
 def blocked_keyring():
     if not sys.platform.startswith("linux"):
         return
@@ -247,6 +266,8 @@ def main():
                                  "--key", "x", text="demo", expected=5)
                     assert denied["code"] == "forbidden"
                 mcp(base, write)
+                if not write:
+                    mcp_legacy_batch(base)
                 stop_server(host)
             for marker in ("local.sock", ".whatscli.lock"):
                 assert not (Path(directory) / "demo" / marker).exists()

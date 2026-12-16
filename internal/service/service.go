@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,20 @@ type Transport interface {
 	NewMessageID() string
 	Send(ctx context.Context, m model.Message, quoted *model.Message, expiration uint32) (int64, error)
 }
+
+type fastMarkReadStore interface {
+	MarkReadChanged(context.Context, string) (bool, error)
+}
+
+type batchChatsStore interface {
+	ChatsByIDs(context.Context, []string) ([]model.Chat, error)
+}
+
+var closedChan = func() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
 
 type Service struct {
 	index     Index
@@ -101,6 +116,9 @@ func (s *Service) notify() {
 }
 
 func (s *Service) Subscribe(ctx context.Context) <-chan struct{} {
+	if ctx.Err() != nil {
+		return closedChan
+	}
 	ch := make(chan struct{}, 1)
 	s.mu.Lock()
 	s.subs[ch] = struct{}{}
@@ -121,6 +139,8 @@ func (s *Service) Apply(ctx context.Context, b model.Batch) error {
 	if err := s.index.Apply(ctx, b); err != nil {
 		return err
 	}
+	// A stored chat timer can give a plain message an expiry during Apply.
+	// Only the index knows the resulting deadline. Wake it once per batch.
 	if len(b.Messages) > 0 {
 		signal(s.expiry)
 	}
@@ -215,7 +235,62 @@ func (s *Service) Messages(ctx context.Context, q model.MessageQuery) (model.Mes
 	return page, err
 }
 
+func (s *Service) ChatsByIDs(ctx context.Context, ids []string) ([]model.Chat, error) {
+	if err := s.requireLinked(ctx); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	for _, id := range ids {
+		if !ValidChatID(id) {
+			return nil, model.ErrInvalid
+		}
+	}
+	var chats []model.Chat
+	var err error
+	if bc, ok := s.index.(batchChatsStore); ok {
+		chats, err = bc.ChatsByIDs(ctx, ids)
+	} else {
+		chats = make([]model.Chat, 0, len(ids))
+		for _, id := range ids {
+			c, cerr := s.index.Chat(ctx, id)
+			if errors.Is(cerr, model.ErrLocked) || errors.Is(cerr, model.ErrNotFound) {
+				continue
+			}
+			if cerr != nil {
+				err = cerr
+				break
+			}
+			chats = append(chats, c)
+		}
+	}
+	if e := s.requireLinked(ctx); e != nil {
+		return nil, e
+	}
+	return chats, err
+}
+
 func (s *Service) MarkRead(ctx context.Context, id string) error {
+	if fast, ok := s.index.(fastMarkReadStore); ok {
+		if err := s.requireLinked(ctx); err != nil {
+			return err
+		}
+		if !ValidChatID(id) {
+			return model.ErrInvalid
+		}
+		changed, err := fast.MarkReadChanged(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.requireLinked(ctx); err != nil {
+			return err
+		}
+		if changed {
+			s.notify()
+		}
+		return nil
+	}
 	c, err := s.Chat(ctx, id)
 	if err != nil {
 		return err

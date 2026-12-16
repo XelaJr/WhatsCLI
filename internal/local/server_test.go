@@ -148,3 +148,136 @@ func TestRejectUnexpectedMethods(t *testing.T) {
 		t.Fatal("logout over shared channel", err)
 	}
 }
+
+func TestConnectOneShotAndDemoGuard(t *testing.T) {
+	ctx := t.Context()
+	path := socket(t)
+	api := &stub{changes: make(chan struct{}, 1)}
+	s, err := Listen(ctx, path, api, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Matching demo=false succeeds in 1 RTT and pins generation for subsequent calls.
+	c, err := ConnectOneShot(ctx, path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	st, err := c.Status(ctx)
+	if err != nil || st.State != "pairing" || st.QR != "" {
+		t.Fatalf("one-shot status failed: %+v %v", st, err)
+	}
+	if !c.Writable || c.Demo {
+		t.Fatalf("one-shot did not populate host capabilities: writable=%v demo=%v", c.Writable, c.Demo)
+	}
+	page, err := c.Chats(ctx, model.ChatQuery{})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Name != "Café" {
+		t.Fatalf("follow-up call on pinned one-shot client failed: %+v %v", page, err)
+	}
+
+	// Mismatched demo=true is rejected BEFORE executing the method on the server.
+	wrong, err := ConnectOneShot(ctx, path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wrong.Close()
+	if _, err := wrong.Status(ctx); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("demo mismatch not rejected: %v", err)
+	}
+
+	// Concurrent Close + calls must be race-free.
+	c2, err := ConnectOneShot(ctx, path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { _, _ = c2.Chats(ctx, model.ChatQuery{}) })
+	}
+	wg.Go(func() { _ = c2.Close() })
+	wg.Wait()
+}
+
+// A 0.2.1 host rejects unknown fields, closes the connection and expects
+// a standalone hello before accepting any reads on a new connection.
+func TestOneShotLegacyHost(t *testing.T) {
+	for _, wantDemo := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		path := socket(t)
+		ln, err := listen(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		const gen = "0123456789abcdef0123456789abcdef"
+		done := make(chan error, 1)
+		serve := func() error {
+			conn, err := ln.Accept()
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			var first request
+			if err := json.NewDecoder(conn).Decode(&first); err != nil || !first.Hello || first.Method != "status" {
+				return errors.New("expected status with a combined hello")
+			}
+			if err := json.NewEncoder(conn).Encode(response{Code: "invalid_input"}); err != nil {
+				return err
+			}
+			conn.Close()
+			conn, err = ln.Accept()
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			dec, enc := json.NewDecoder(conn), json.NewEncoder(conn)
+			dec.DisallowUnknownFields()
+			var req struct {
+				Version            int
+				Deadline           int64
+				Method, Generation string
+			}
+			if err := dec.Decode(&req); err != nil || req.Method != "hello" {
+				return errors.New("expected a standalone hello")
+			}
+			if err := enc.Encode(response{Generation: gen, Write: true}); err != nil {
+				return err
+			}
+			if wantDemo {
+				if dec.Decode(&req) == nil {
+					return errors.New("demo mismatch must stop before retrying status")
+				}
+				return nil
+			}
+			if err := dec.Decode(&req); err != nil || req.Method != "status" || req.Generation != gen {
+				return errors.New("expected a read pinned to the original host")
+			}
+			return enc.Encode(response{Status: &model.Status{State: "offline"}})
+		}
+		go func() { done <- serve() }()
+		c, err := ConnectOneShot(ctx, path, wantDemo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := c.Status(ctx)
+		c.Close()
+		if wantDemo {
+			if !errors.Is(err, model.ErrForbidden) {
+				t.Fatalf("demo mismatch: %v", err)
+			}
+		} else if err != nil || status.State != "offline" || !c.Writable {
+			t.Fatalf("status: %+v, %v", status, err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}

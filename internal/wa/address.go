@@ -106,10 +106,15 @@ func (c *Client) resolve(b *model.Batch, j, alt types.JID) types.JID {
 		lid = j
 		if alt.Server == types.DefaultUserServer {
 			phone = alt
-		} else if known := b.Aliases[lid.String()]; known != "" {
-			return parseAddress(known)
-		} else if c.book.lids != nil {
-			phone, _ = c.book.lids.GetPNForLID(c.ctx, lid)
+		} else {
+			if len(b.Aliases) > 0 {
+				if known := b.Aliases[lid.String()]; known != "" {
+					return parseAddress(known)
+				}
+			}
+			if c.book.lids != nil {
+				phone, _ = c.book.lids.GetPNForLID(c.ctx, lid)
+			}
 		}
 	case alt.Server == types.HiddenUserServer:
 		lid, phone = alt, j
@@ -134,17 +139,46 @@ func (c *Client) resolve(b *model.Batch, j, alt types.JID) types.JID {
 	return phone
 }
 
-func (d *directory) remember(j types.JID, l label) {
+func (d *directory) remember(j types.JID, l label) bool {
 	if l.name == "" || j.IsEmpty() || j.Server == types.GroupServer {
+		return false
+	}
+	d.mu.Lock()
+	changed := d.rememberLocked(j, l)
+	d.mu.Unlock()
+	return changed
+}
+
+func (d *directory) rememberLocked(j types.JID, l label) bool {
+	if l.name == "" || j.IsEmpty() || j.Server == types.GroupServer {
+		return false
+	}
+	if d.names == nil {
+		d.names = make(map[types.JID]label)
+	}
+	if old, ok := d.names[j]; ok && (old.priority > l.priority || (old.priority == l.priority && old.name == l.name)) {
+		return false
+	}
+	d.names[j] = l
+	return true
+}
+
+func (d *directory) rememberAll(contacts map[types.JID]types.ContactInfo) {
+	if len(contacts) == 0 {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.names == nil {
-		d.names = make(map[types.JID]label)
+		d.names = make(map[types.JID]label, len(contacts))
 	}
-	if old := d.names[j]; old.priority <= l.priority {
-		d.names[j] = l
+	for j, contact := range contacts {
+		name := first(contact.FullName, contact.FirstName)
+		l := label{name, 3}
+		if name == "" {
+			l = label{first(contact.BusinessName, contact.PushName), 1}
+		}
+		d.rememberLocked(normalized(j), l)
 	}
 }
 

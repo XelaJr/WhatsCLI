@@ -98,6 +98,8 @@ func (c *Client) acceptHistory(mid string, n *waE2E.HistorySyncNotification) boo
 		if err != nil {
 			return false
 		}
+		// Pause sending before the journal write can block. Pending history
+		// may carry locks or a disappearing timer for the destination.
 		c.update(func(*model.Status) { c.pendingImports++ })
 		res, err := c.db.ExecContext(c.ctx, `INSERT INTO whatscli_imports(owner,mid,ref)
 			SELECT jid, ?, ? FROM whatsmeow_device WHERE true
@@ -105,8 +107,11 @@ func (c *Client) acceptHistory(mid string, n *waE2E.HistorySyncNotification) boo
 		if err != nil {
 			return c.importFailure()
 		}
-		if count, _ := res.RowsAffected(); count == 0 {
-			c.importDone() // duplicate notification
+		if count, err := res.RowsAffected(); err != nil {
+			return c.importFailure()
+		} else if count == 0 {
+			// A duplicate does not complete the original import or its retry.
+			c.update(func(*model.Status) { c.pendingImports-- })
 		}
 		c.resumeImports()
 	}

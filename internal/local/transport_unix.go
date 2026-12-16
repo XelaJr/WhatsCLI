@@ -10,6 +10,8 @@ import (
 	"syscall"
 )
 
+var selfUID = os.Geteuid()
+
 func sameUser(conn net.Conn, _ bool) bool {
 	peer, ok := conn.(*net.UnixConn)
 	if !ok {
@@ -22,7 +24,7 @@ func sameUser(conn net.Conn, _ bool) bool {
 	ok = false
 	err = raw.Control(func(fd uintptr) {
 		uid, e := peerUID(int(fd))
-		ok = e == nil && int(uid) == os.Geteuid()
+		ok = e == nil && int(uid) == selfUID
 	})
 	return err == nil && ok
 }
@@ -32,7 +34,7 @@ func validSocket(path string) error {
 	if err != nil {
 		return err
 	}
-	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0077 != 0 || int(fi.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0077 != 0 || int(fi.Sys().(*syscall.Stat_t).Uid) != selfUID {
 		return ErrSocket
 	}
 	return nil
@@ -60,6 +62,14 @@ func listen(path string) (net.Listener, error) {
 		return nil, ErrSocket
 	}
 	return ln, nil
+}
+
+func resolveEndpoint(path string) (string, error) {
+	return path, nil
+}
+
+func dialEndpoint(ctx context.Context, path string) (net.Conn, error) {
+	return dial(ctx, path)
 }
 
 func dial(ctx context.Context, path string) (net.Conn, error) {

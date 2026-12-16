@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/XelaJr/WhatsCLI/internal/app"
 	"github.com/XelaJr/WhatsCLI/internal/demo"
@@ -345,5 +346,84 @@ func TestPasswordFilePermissions(t *testing.T) {
 	}
 	if _, err := passwordFD(t.Context(), fd); !errors.Is(err, vault.ErrPermissions) {
 		t.Fatal(err)
+	}
+}
+
+func TestOutputFastScanAndDateFormat(t *testing.T) {
+	// Verify appendDate matches time.Format("02/01/06 15:04") exactly.
+	for _, ts := range []int64{0, 1, 1700000000, 1735689599, 1767225600} {
+		var b strings.Builder
+		appendDate(&b, ts)
+		want := "—"
+		if ts != 0 {
+			want = time.Unix(ts, 0).Local().Format("02/01/06 15:04")
+		}
+		if b.String() != want {
+			t.Fatalf("ts=%d: appendDate=%q, want %q", ts, b.String(), want)
+		}
+	}
+	// Verify clean multi-byte UTF-8 (Latin, CJK, Arabic, Emoji, punctuation) passes unchanged.
+	clean := "Hola café ñ ¿¡ — … › 日本語 مرحبا 👩‍💻🎉"
+	if got := safe(clean); got != clean {
+		t.Fatalf("safe altered clean text: %q", got)
+	}
+	// Verify all C1, Arabic bidi, Unicode bidi, and line/para separators are caught.
+	for _, bad := range []string{"\x7f", "\u0080", "\u009b", "\u009f", "\u061c", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069"} {
+		s := "pre" + bad + "post"
+		if got := safe(s); got != "pre post" {
+			t.Fatalf("safe(%q) = %q, want %q", s, got, "pre post")
+		}
+		var buf bytes.Buffer
+		if err := (output{out: &buf, json: true}).emit(s); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(buf.String(), bad) {
+			t.Fatalf("writeJSON left %q unescaped in %s", bad, buf.String())
+		}
+		var e struct{ Data string }
+		if err := json.Unmarshal(buf.Bytes(), &e); err != nil || e.Data != s {
+			t.Fatalf("writeJSON round-trip failed for %q: %v %q", bad, err, e.Data)
+		}
+	}
+	for _, sep := range []string{"\u2028", "\u2029"} {
+		if got := safe("a" + sep + "b"); got != "a b" {
+			t.Fatalf("safe(%q) = %q, want %q", sep, got, "a b")
+		}
+	}
+}
+
+// Message text comes from the network and may not be valid UTF-8. A lead
+// byte must not let the bytes after it reach the terminal unchecked.
+func TestOutputFiltersControlsInInvalidUTF8(t *testing.T) {
+	leads := []string{"\xc2", "\xd8", "\xe2", "\xe2\x80", "\xe2\x81", "\xf0\x9f", "\xc3", "\xe2\x28"}
+	controls := []string{"\x1b]52;c;eA==\a", "\x1b[2J", "\a", "\x00", "\x7f", "\u009b31m", "\u202e", "\u2066"}
+	clean := func(s string) bool {
+		for _, r := range s {
+			if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+				return false
+			}
+		}
+		return !strings.ContainsAny(s, "\x1b\a\x00\x7f")
+	}
+	for _, lead := range leads {
+		for _, control := range controls {
+			for _, s := range []string{lead + control, "hola " + lead + control + " adiós", lead + lead + control, control + lead} {
+				if got := safe(s); !clean(got) {
+					t.Errorf("safe(%q) = %q", s, got)
+				}
+			}
+		}
+	}
+	var out bytes.Buffer
+	p := output{out: &out}
+	page := model.Messages{Items: []model.Message{{ChatID: "1@s.whatsapp.net", Sender: "\xc2\x1b]0;x\a", Text: "\xe2\x1b[2J\xd8\a"}}}
+	if err := p.emit(page); err != nil || !clean(strings.TrimSuffix(out.String(), "\n")) {
+		t.Fatalf("%q %v", out.String(), err)
+	}
+	// Truncated sequences without controls still pass through unchanged.
+	for _, s := range []string{"\xc2", "a\xe2\x80", "\xd8z", "caf\xc3"} {
+		if got := safe(s); got != s {
+			t.Errorf("safe(%q) = %q", s, got)
+		}
 	}
 }

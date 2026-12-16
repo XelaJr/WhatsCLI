@@ -16,8 +16,32 @@ type mediaRequester interface {
 	RequestMedia(context.Context, []model.Message) (map[string]*model.Media, error)
 }
 
+type mediaWarmer interface {
+	WarmMedia(context.Context)
+}
+
+type batchMessageStore interface {
+	MessagesByID(context.Context, string, []string) ([]model.Message, error)
+}
+
+type downloadOnlyMediaStore interface {
+	MediaDownload(context.Context, model.Message) ([]byte, error)
+}
+
 var _ model.ImageSource = (*Service)(nil)
 var _ model.MediaRecovery = (*Service)(nil)
+
+// WarmMedia pre-warms the transport's media connection token when the session
+// is linked, online, and synced. Only invoke when media viewing is enabled.
+func (s *Service) WarmMedia(ctx context.Context) {
+	st, err := s.Status(ctx)
+	if err != nil || !st.Linked || !st.Online || !st.Synced || st.Demo {
+		return
+	}
+	if warmer, ok := s.transport.(mediaWarmer); ok {
+		warmer.WarmMedia(ctx)
+	}
+}
 
 // RecoverMedia refreshes metadata for a small set of visible messages in
 // one chat. Only the normal preview loader may then download an attachment.
@@ -49,15 +73,41 @@ func (s *Service) RecoverMedia(ctx context.Context, visible []model.Message) err
 		if !m.MissingImage() || m.ChatID != chat.ID || m.ID == "" {
 			return model.ErrInvalid
 		}
-		current, err := s.index.Message(ctx, m.ChatID, m.ID)
-		if errors.Is(err, model.ErrNotFound) {
-			continue
+	}
+	if bm, ok := s.index.(batchMessageStore); ok {
+		ids := make([]string, len(visible))
+		for i, m := range visible {
+			ids[i] = m.ID
 		}
+		currents, err := bm.MessagesByID(ctx, chat.ID, ids)
 		if err != nil {
 			return err
 		}
-		if current.MissingImage() && current.SameAttachment(m) {
-			pending = append(pending, current)
+		byID := make(map[string]model.Message, len(currents))
+		for _, current := range currents {
+			byID[current.ID] = current
+		}
+		for _, m := range visible {
+			current, ok := byID[m.ID]
+			if !ok {
+				continue
+			}
+			if current.MissingImage() && current.SameAttachment(m) {
+				pending = append(pending, current)
+			}
+		}
+	} else {
+		for _, m := range visible {
+			current, err := s.index.Message(ctx, m.ChatID, m.ID)
+			if errors.Is(err, model.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if current.MissingImage() && current.SameAttachment(m) {
+				pending = append(pending, current)
+			}
 		}
 	}
 	if len(pending) == 0 {
@@ -101,7 +151,17 @@ func (s *Service) LoadImage(ctx context.Context, m model.Message, size model.Ima
 	if err := s.requireLinked(ctx); err != nil {
 		return model.ImageData{}, err
 	}
-	data, err := s.index.Media(ctx, m)
+	var data model.Media
+	var err error
+	if size == model.FullSize {
+		if dm, ok := s.index.(downloadOnlyMediaStore); ok {
+			data.Download, err = dm.MediaDownload(ctx, m)
+		} else {
+			data, err = s.index.Media(ctx, m)
+		}
+	} else {
+		data, err = s.index.Media(ctx, m)
+	}
 	if err != nil {
 		return model.ImageData{}, err
 	}
@@ -132,6 +192,10 @@ func (s *Service) LoadImage(ctx context.Context, m model.Message, size model.Ima
 	}
 	img, err := source.DownloadImage(ctx, data.Download)
 	if err != nil {
+		return model.ImageData{}, err
+	}
+	// Check cheap atomic link state before querying the index.
+	if err := s.requireLinked(ctx); err != nil {
 		return model.ImageData{}, err
 	}
 	// Locks, revocation and expiry may have arrived during the network call.

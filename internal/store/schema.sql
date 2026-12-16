@@ -24,6 +24,7 @@ CREATE TABLE wc_chats (
 CREATE INDEX wc_chats_recent ON wc_chats(last_ts,seq) WHERE visible=1 AND locked=0;
 CREATE INDEX wc_chats_type ON wc_chats(is_group,last_ts,seq) WHERE visible=1 AND locked=0;
 CREATE INDEX wc_chats_unread ON wc_chats(last_ts,seq) WHERE visible=1 AND locked=0 AND unread>0;
+CREATE INDEX wc_chats_meta ON wc_chats(jid,name,locked) WHERE locked<>0 OR (name_rank>=3 AND name<>'');
 
 CREATE TABLE wc_aliases (source TEXT PRIMARY KEY, target TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX wc_alias_target ON wc_aliases(target);
@@ -44,11 +45,12 @@ CREATE TABLE wc_messages (
     reply_to TEXT NOT NULL,
     edited_at INTEGER NOT NULL DEFAULT 0,
     expires INTEGER NOT NULL DEFAULT 0,
+    has_media INTEGER NOT NULL DEFAULT 0,
     UNIQUE (jid,mid)
 );
 CREATE INDEX wc_messages_recent ON wc_messages(jid,ts,seq);
 CREATE INDEX wc_messages_clock ON wc_messages(ts,seq,expires);
-CREATE INDEX wc_messages_sender ON wc_messages(sender_id);
+CREATE INDEX wc_messages_sender_nonempty ON wc_messages(sender_id) WHERE sender_id<>'';
 CREATE INDEX wc_messages_expiry ON wc_messages(expires) WHERE expires>0;
 CREATE INDEX wc_pending_send ON wc_messages(status) WHERE status=1;
 
@@ -75,6 +77,7 @@ END;
 CREATE VIRTUAL TABLE wc_search USING fts4(
     body, chat_key, content='wc_messages', tokenize=unicode61 "remove_diacritics=2"
 );
+INSERT INTO wc_search(wc_search) VALUES('automerge=8');
 CREATE TRIGGER wc_index_insert AFTER INSERT ON wc_messages WHEN NEW.body<>'' BEGIN
     INSERT INTO wc_search(docid,body,chat_key) VALUES(NEW.seq,NEW.body,NEW.chat_key);
 END;

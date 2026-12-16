@@ -9,7 +9,11 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-const batchSize = 500
+const batchSize = 2000
+
+func batchFull(b *model.Batch) bool {
+	return len(b.Messages) >= batchSize || size(b) >= batchSize+500
+}
 
 func size(b *model.Batch) int {
 	return len(b.Chats) + len(b.Messages) + len(b.Contacts) + len(b.Aliases) +
@@ -160,7 +164,10 @@ func (c *Client) contact(b *model.Batch, j types.JID, l label) {
 	if l.name == "" || j.IsEmpty() || j.Server == types.GroupServer {
 		return
 	}
-	c.book.remember(j, l)
+	changed := c.book.remember(j, l)
+	if !b.History && !changed {
+		return
+	}
 	// Contact updates must not turn every member of every group into a chat.
 	b.Contacts = append(b.Contacts, model.Chat{ID: j.String(), Name: l.name, NamePriority: l.priority})
 }
@@ -172,6 +179,10 @@ func (c *Client) syncContacts(apply bool) bool {
 	if err != nil {
 		return false
 	}
+	if !apply {
+		c.book.rememberAll(contacts)
+		return true
+	}
 	b := model.Batch{History: true}
 	for j, contact := range contacts {
 		name := first(contact.FullName, contact.FirstName)
@@ -179,12 +190,8 @@ func (c *Client) syncContacts(apply bool) bool {
 		if name == "" {
 			l = label{first(contact.BusinessName, contact.PushName), 1}
 		}
-		if !apply {
-			c.book.remember(normalized(j), l)
-			continue
-		}
 		c.contact(&b, c.resolve(&b, j, types.EmptyJID), l)
-		if size(&b) >= batchSize && !c.flush(&b) {
+		if batchFull(&b) && !c.flush(&b) {
 			return false
 		}
 	}

@@ -9,11 +9,17 @@ import (
 // The sidebar is grouped, but the selected conversation is always identified
 // by its JID. Indices are only used to navigate the current page.
 func (a *app) index() int {
-	for i, chat := range a.chats[a.group].items {
+	items := a.chats[a.group].items
+	if a.selectedIdx >= 0 && a.selectedIdx < len(items) && items[a.selectedIdx].ID == a.selected.ID {
+		return a.selectedIdx
+	}
+	for i, chat := range items {
 		if chat.ID == a.selected.ID {
+			a.selectedIdx = i
 			return i
 		}
 	}
+	a.selectedIdx = -1
 	return -1
 }
 
@@ -24,12 +30,13 @@ func (a *app) choose(group, index int) {
 	}
 	chat := items[index]
 	if chat.ID != a.selected.ID {
+		a.saveHistoryPreviews()
 		a.history = timeline{loading: true}
 		a.expiryAt = nil
 		a.markFailed = ""
 		a.want |= messages
 	}
-	a.group, a.selected = group, chat
+	a.group, a.selected, a.selectedIdx = group, chat, index
 }
 
 func (a *app) open() {
@@ -70,7 +77,9 @@ func (a *app) move(step int) {
 	if section.page(step > 0) {
 		a.selectLast = step < 0
 		section.items, section.top = nil, 0
-		a.selected, a.history = model.Chat{}, timeline{}
+		a.chatsRev++
+		a.saveHistoryPreviews()
+		a.selected, a.selectedIdx, a.history = model.Chat{}, -1, timeline{}
 		a.want |= contacts
 		return
 	}
@@ -83,26 +92,32 @@ func (a *app) move(step int) {
 
 func (a *app) searchChanged() {
 	a.openWhenLoaded, a.selectLast = false, false
+	a.saveHistoryPreviews()
 	if a.focus == findChat {
-		a.chats, a.selected = [2]chatPage{}, model.Chat{}
+		a.chats, a.selected, a.selectedIdx = [2]chatPage{}, model.Chat{}, -1
+		a.chatsRev++
 		a.group = 0
 		a.history = timeline{}
+		a.searchFields = all
 	} else {
 		a.history = timeline{search: a.history.search, loading: true}
+		a.searchFields = messages
 	}
 	a.searchAt = time.After(55 * time.Millisecond)
 }
 
 func (a *app) clearSearch() {
-	a.searchAt, a.openWhenLoaded, a.selectLast = nil, false, false
+	a.searchAt, a.searchFields, a.openWhenLoaded, a.selectLast = nil, 0, false, false
 	a.search = editor{}
 	a.chats, a.focus = [2]chatPage{}, list
+	a.chatsRev++
 	a.want |= contacts
 }
 
 func (a *app) newest() {
 	h := &a.history
 	if h.current() != "" || h.search.value != "" {
+		a.saveHistoryPreviews()
 		*h = timeline{loading: true}
 		a.want |= messages
 	}
@@ -117,8 +132,10 @@ func (a *app) scroll(lines int) {
 	end := max(0, len(h.rows)-a.layout.bodyRows)
 	if (lines > 0 && h.scroll == end) || (lines < 0 && h.scroll == 0) {
 		if h.page(lines > 0) {
+			a.saveHistoryPreviews()
 			h.loading, h.toTop, h.scroll = true, lines < 0, 0
 			h.items, h.rows, h.bodies, h.previews = nil, nil, nil, nil
+			h.rev++
 			a.want |= messages
 		}
 		return

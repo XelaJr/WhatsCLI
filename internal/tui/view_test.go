@@ -228,6 +228,41 @@ func TestIncrementalDraw(t *testing.T) {
 	}
 }
 
+func TestComposerRedrawPreservesSidebarAndGraphemes(t *testing.T) {
+	a, s, f := fixture(t, 104, 16)
+	press(a, tcell.KeyEnter)
+	typeText(a, "h")
+	a.draw()
+
+	// Change the sidebar beside the draft and draw a multi-rune grapheme
+	// in the header before the next keystroke.
+	for i := range f.Batch.Chats {
+		c := &f.Batch.Chats[i]
+		if c.ID == a.selected.ID {
+			c.Name = "Clara ❤️"
+		} else if c.Group {
+			c.Name = "Nuevo grupo"
+		}
+	}
+	a.want = all
+	refresh(t, a)
+	row := func() string { return strings.Split(painted(s), "\n")[a.layout.inputY] }
+	if !strings.Contains(row(), "Nuevo grupo") || !strings.Contains(painted(s), "Clara ❤️") {
+		t.Fatal("expected a renamed group beside the draft and an emoji in the header")
+	}
+
+	typeText(a, "i")
+	a.draw()
+	if line := row(); !strings.Contains(line, "Nuevo grupo") || !strings.Contains(line, "› hi") {
+		t.Fatalf("partial redraw restored an old frame: %q", line)
+	}
+	a.notify("aviso")
+	a.draw() // A full redraw must still be able to look up the header cluster.
+	if !strings.Contains(painted(s), "Clara ❤️") {
+		t.Fatal("lost the emoji after editing the draft")
+	}
+}
+
 func BenchmarkTypingFrame(b *testing.B) {
 	a, _, _ := fixture(b, 120, 40)
 	press(a, tcell.KeyEnter)

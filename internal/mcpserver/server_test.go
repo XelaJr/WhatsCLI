@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,10 +17,12 @@ const hidden = "10002@s.whatsapp.net"
 
 type mockAPI struct {
 	model.Access
-	calls atomic.Int64
+	calls       atomic.Int64
+	statusCalls atomic.Int64
 }
 
 func (m *mockAPI) Status(context.Context) (model.Status, error) {
+	m.statusCalls.Add(1)
 	return model.Status{State: "online", Linked: true, Online: true, Synced: true, Demo: true, QR: "SECRET"}, nil
 }
 func (m *mockAPI) Chat(_ context.Context, id string) (model.Chat, error) {
@@ -159,5 +162,103 @@ func TestScopedCursor(t *testing.T) {
 	bad.Cursor += "x"
 	if _, err := a.unseal(bad); err == nil {
 		t.Fatal("modified cursor")
+	}
+}
+
+func TestStdioTransport(t *testing.T) {
+	api := &mockAPI{}
+	server, err := New(api, Policy{Chats: []string{allowed}, Send: true}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, cw := io.Pipe()
+	cr, sw := io.Pipe()
+	t.Cleanup(func() {
+		_ = sr.Close()
+		_ = cw.Close()
+		_ = cr.Close()
+		_ = sw.Close()
+	})
+	ss, err := server.Connect(t.Context(), &mcp.IOTransport{Reader: sr, Writer: sw}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "0"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.IOTransport{Reader: cr, Writer: cw}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	call(t, cs, "status", map[string]any{}, false, "online")
+	call(t, cs, "list_chats", map[string]any{}, false, "Contacto")
+	call(t, cs, "read_messages", map[string]any{"chat_id": allowed}, false, "Hola mundo")
+
+	// Verify send_text makes only 1 Status() call (no duplicate Status call).
+	beforeStatus := api.statusCalls.Load()
+	call(t, cs, "send_text", map[string]any{
+		"chat_id": allowed, "confirm": true, "key": "k-fast", "text": "Hola",
+	}, false, "test-id")
+	if got := api.statusCalls.Load() - beforeStatus; got != 1 {
+		t.Fatalf("expected 1 Status call in handleSend, got %d", got)
+	}
+}
+
+type batchMockAPI struct {
+	mockAPI
+	batchCalls atomic.Int64
+	chatCalls  atomic.Int64
+	chats      map[string]model.Chat
+}
+
+func (b *batchMockAPI) Chat(_ context.Context, id string) (model.Chat, error) {
+	b.chatCalls.Add(1)
+	c, ok := b.chats[id]
+	if !ok {
+		return model.Chat{}, model.ErrNotFound
+	}
+	return c, nil
+}
+
+func (b *batchMockAPI) ChatsByIDs(_ context.Context, ids []string) ([]model.Chat, error) {
+	b.batchCalls.Add(1)
+	out := make([]model.Chat, 0, len(ids))
+	for _, id := range ids {
+		if c, ok := b.chats[id]; ok {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func TestScopedChatsBatchAPI(t *testing.T) {
+	c1, c2, c3 := "10001@s.whatsapp.net", "10002@s.whatsapp.net", "10003@s.whatsapp.net"
+	api := &batchMockAPI{
+		chats: map[string]model.Chat{
+			c1: {ID: c1, Name: "Ana", Preview: "SECRET"},
+			c2: {ID: c2, Name: "Beto", Preview: "SECRET"},
+			c3: {ID: c3, Name: "Carla", Preview: "SECRET"},
+		},
+	}
+	c := connect(t, api, Policy{Chats: []string{c3, c1, c2}})
+	r, err := c.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "list_chats",
+		Arguments: map[string]any{"limit": 2},
+	})
+	if err != nil || r.IsError {
+		t.Fatalf("list_chats failed: %v %+v", err, r)
+	}
+	if api.batchCalls.Load() != 1 || api.chatCalls.Load() != 0 {
+		t.Fatalf("expected 1 ChatsByIDs call and 0 Chat calls, got batch=%d chat=%d", api.batchCalls.Load(), api.chatCalls.Load())
+	}
+	raw, _ := json.Marshal(r.StructuredContent)
+	if strings.Contains(string(raw), "SECRET") {
+		t.Fatal("preview leaked in batched list_chats")
+	}
+	var page model.Chats
+	if err := json.Unmarshal(raw, &page); err != nil || len(page.Items) != 2 || page.Items[0].ID != c1 || page.Items[1].ID != c2 || page.Next != "2" {
+		t.Fatalf("unexpected batched page: %+v (%v)", page, err)
 	}
 }

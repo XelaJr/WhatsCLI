@@ -9,19 +9,49 @@ import (
 )
 
 func (s *Store) Display(ctx context.Context) (model.Display, error) {
-	var d model.Display
-	err := s.db.QueryRowContext(ctx, "SELECT show_media,keep_visible FROM wc_display WHERE id=1").Scan(&d.ShowMedia, &d.KeepVisible)
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.Display{}, nil
+	if err := ctx.Err(); err != nil {
+		return model.Display{}, err
 	}
-	return d, err
+	dispGen, ext, usable := s.epoch.readDisplayToken()
+	if usable {
+		if d, ok := s.cache.getDisplay(dispGen, ext); ok {
+			return d, nil
+		}
+	}
+	var d model.Display
+	err := s.reader().QueryRowContext(bgCtx, "SELECT show_media,keep_visible FROM wc_display WHERE id=1").Scan(&d.ShowMedia, &d.KeepVisible)
+	if errors.Is(err, sql.ErrNoRows) {
+		d, err = model.Display{}, nil
+	}
+	if err != nil {
+		return model.Display{}, err
+	}
+	if usable {
+		s.cache.setDisplay(dispGen, ext, d)
+	}
+	return d, nil
 }
 
 func (s *Store) SaveDisplay(ctx context.Context, d model.Display) error {
-	_, err := s.db.ExecContext(ctx, `
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.epoch.inStoreWrite.Add(1)
+	s.epoch.displayGen.Add(1)
+	_, err := s.db.ExecContext(bgCtx, `
 		INSERT INTO wc_display(id,show_media,keep_visible) VALUES(1,?,?)
 		ON CONFLICT(id) DO UPDATE SET show_media=excluded.show_media,keep_visible=excluded.keep_visible
 	`, d.ShowMedia, d.KeepVisible)
+	if err == nil {
+		s.cache.setDisplayOnWrite(d)
+	}
+	s.epoch.displayGen.Add(1)
+	s.epoch.inStoreWrite.Add(-1)
 	return err
 }
 
@@ -43,7 +73,7 @@ func (w *writer) attachMedia(m model.Message) error {
 			return err
 		}
 	}
-	_, err = w.tx.ExecContext(w.ctx, `
+	res, err := w.tx.ExecContext(bgCtx, `
 		INSERT INTO wc_media(seq,thumbnail,download)
 		SELECT seq,?,? FROM wc_messages
 		WHERE jid=? AND mid=? AND kind=? AND ts=? AND mine=? AND (mine=1 OR sender_id=?)
@@ -54,14 +84,28 @@ func (w *writer) attachMedia(m model.Message) error {
 		WHERE (wc_media.thumbnail IS NULL AND excluded.thumbnail IS NOT NULL)
 			OR (wc_media.download IS NULL AND excluded.download IS NOT NULL)
 	`, m.Media.Thumbnail, m.Media.Download, jid, m.ID, m.Kind, m.Timestamp, m.FromMe, m.SenderID)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if _, err := w.tx.ExecContext(bgCtx, `
+			UPDATE wc_messages SET has_media=1 WHERE jid=? AND mid=? AND has_media=0
+		`, jid, m.ID); err != nil {
+			return err
+		}
+		w.scope.addMsgJID(jid)
+	}
+	return nil
 }
 
 // Media requires the exact displayed message, including the canonical chat
 // and author. A new snapshot is needed if an alias has changed.
 func (s *Store) Media(ctx context.Context, m model.Message) (model.Media, error) {
+	if err := ctx.Err(); err != nil {
+		return model.Media{}, err
+	}
 	var data model.Media
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader().QueryRowContext(bgCtx, `
 		SELECT a.thumbnail,a.download FROM wc_messages m
 		JOIN wc_media a ON a.seq=m.seq JOIN wc_chats c ON c.jid=m.jid
 		WHERE m.jid=? AND m.mid=? AND m.kind=? AND m.ts=? AND m.mine=? AND m.sender_id=?
@@ -74,16 +118,50 @@ func (s *Store) Media(ctx context.Context, m model.Message) (model.Media, error)
 	return data, err
 }
 
+// MediaDownload reads only the attachment download reference with the same
+// identity and privacy checks as Media, avoiding allocating thumbnail bytes.
+func (s *Store) MediaDownload(ctx context.Context, m model.Message) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var download []byte
+	err := s.reader().QueryRowContext(bgCtx, `
+		SELECT a.download FROM wc_messages m
+		JOIN wc_media a ON a.seq=m.seq JOIN wc_chats c ON c.jid=m.jid
+		WHERE m.jid=? AND m.mid=? AND m.kind=? AND m.ts=? AND m.mine=? AND m.sender_id=?
+			AND m.kind IN ('image','sticker') AND (m.expires=0 OR m.expires>unixepoch())
+			AND c.locked=0 AND c.visible=1
+	`, m.ChatID, m.ID, m.Kind, m.Timestamp, m.FromMe, m.SenderID).Scan(&download)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, model.ErrNotFound
+	}
+	return download, err
+}
+
 // RestoreMedia can only fill an absent attachment on a still-visible
 // original. A delayed phone reply must never insert a message, undo a
 // deletion, overwrite newer metadata or change the chat's unread count.
 func (s *Store) RestoreMedia(ctx context.Context, items []model.Message) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	hasWork := false
+	for _, m := range items {
+		if m.MissingImage() && m.Media != nil && (len(m.Media.Thumbnail) > 0 || len(m.Media.Download) > 0) {
+			hasWork = true
+			break
+		}
+	}
+	if !hasWork {
+		return nil
+	}
+	return s.write(ctx, func(tx *sql.Tx) (writeScope, func(), error) {
+		var scope writeScope
 		for _, m := range items {
 			if !m.MissingImage() || m.Media == nil || (len(m.Media.Thumbnail) == 0 && len(m.Media.Download) == 0) {
 				continue
 			}
-			_, err := tx.ExecContext(ctx, `
+			res, err := tx.ExecContext(bgCtx, `
 				INSERT INTO wc_media(seq,thumbnail,download)
 				SELECT m.seq,?,? FROM wc_messages m JOIN wc_chats c ON c.jid=m.jid
 				WHERE m.jid=? AND m.mid=? AND m.kind=? AND m.ts=? AND m.mine=? AND m.sender_id=?
@@ -92,9 +170,17 @@ func (s *Store) RestoreMedia(ctx context.Context, items []model.Message) error {
 				ON CONFLICT(seq) DO NOTHING
 			`, m.Media.Thumbnail, m.Media.Download, m.ChatID, m.ID, m.Kind, m.Timestamp, m.FromMe, m.SenderID, m.ExpiresAt)
 			if err != nil {
-				return err
+				return writeScope{}, nil, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				if _, err := tx.ExecContext(bgCtx, `
+					UPDATE wc_messages SET has_media=1 WHERE jid=? AND mid=? AND has_media=0
+				`, m.ChatID, m.ID); err != nil {
+					return writeScope{}, nil, err
+				}
+				scope.addMsgJID(m.ChatID)
 			}
 		}
-		return nil
+		return scope, nil, nil
 	})
 }

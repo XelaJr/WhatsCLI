@@ -19,9 +19,144 @@ type layout struct {
 	sections                     [2]section
 }
 
-var sectionTitles = [2]string{"Chats", "Grupos"}
+var (
+	sectionTitles = [2]string{"Chats", "Grupos"}
+
+	footerListHints      = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Abrir"), makeHint("/ Buscar")}
+	footerFindChatHints  = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Abrir"), makeHint("Esc Limpiar")}
+	footerReplyHints     = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Responder"), makeHint("Esc Cancelar")}
+	footerReadOnlyHints  = []hintSpec{makeHint("↑↓ Desplazar"), makeHint("Esc Volver")}
+	footerComposerHints  = []hintSpec{makeHint("Intro Enviar"), makeHint("Esc Volver"), makeHint("^R Responder")}
+	footerCommonHints    = []hintSpec{makeHint("^P Ocultar"), makeHint("F1 Ayuda"), makeHint("^C Salir")}
+	footerPhotosHint     = []hintSpec{makeHint("F2 Fotos")}
+	footerTailLongHints  = []hintSpec{makeHint("F3 Privacidad"), makeHint("^F Mensajes"), makeHint("^G Chats/grupos")}
+	footerTailShortHints = []hintSpec{makeHint("F3 Foco"), makeHint("^F Mensajes"), makeHint("^G Chats/grupos")}
+)
+
+func (a *app) cachedDayBounds(now time.Time) (int64, int64, int64) {
+	nowUnix := now.Unix()
+	if a.dayEnd > 0 && nowUnix >= a.dayStart && nowUnix < a.dayEnd {
+		return a.dayStart, a.dayEnd, a.yestStart
+	}
+	a.dayStart, a.dayEnd = dayBounds(now)
+	a.yestStart = time.Unix(a.dayStart, 0).AddDate(0, 0, -1).Unix()
+	return a.dayStart, a.dayEnd, a.yestStart
+}
+
+func (a *app) cachedComposerLayout(d *draft, width int) ([]line, int, int) {
+	if width == a.composerWidth && d.value == a.composerText && a.composerLines != nil {
+		y := 0
+		for y+1 < len(a.composerLines) && a.composerLines[y+1].start <= d.pos {
+			y++
+		}
+		return a.composerLines, cells(d.value[a.composerLines[y].start:d.pos]), y
+	}
+	lines, col, row := d.layoutInto(a.composerLines, width)
+	a.composerLines = lines
+	a.composerText = d.value
+	a.composerWidth = width
+	return lines, col, row
+}
+
+func (a *app) tryFastComposerDraw(now time.Time) bool {
+	st := &a.composerState
+	if !st.valid || a.sync || a.hidden || a.blurred || a.help || a.revalidating ||
+		a.window != nil || a.status.State == "loading" || !a.interactive() || a.opts.ReadOnly ||
+		a.focus != composer || a.history.zoom != "" || a.previews.busy ||
+		a.recovery.done != nil || a.recovery.after != nil {
+		return false
+	}
+	p := a.p
+	if p.reports != nil && !p.probed && a.display.ShowMedia {
+		return false
+	}
+	w, h := p.screen.Size()
+	if w != st.width || h != st.height || p.screen != st.screen || p.graphics != st.graphics {
+		return false
+	}
+	if a.focus != st.focus || a.group != st.group || a.status != st.status || a.display != st.display ||
+		a.notice != st.notice || a.noticeStyle != st.noticeStyle ||
+		a.selected.ID != st.selectedID || a.selected.Name != st.selectedName ||
+		a.selected.Group != st.selectedGroup || a.selected.Unread != st.selectedUnread ||
+		a.selected.Timestamp != st.selectedTS {
+		return false
+	}
+	hist := &a.history
+	if hist.rev != st.historyRev || hist.scroll != st.historyScroll || len(hist.items) != st.historyLen ||
+		len(hist.rows) != st.historyRows || hist.loading != st.historyLoading ||
+		hist.zoom != st.historyZoom || len(hist.previews) != st.previewCount {
+		return false
+	}
+	if a.chatsRev != st.chatsRev || len(a.chats[0].items) != st.chats0Len || len(a.chats[1].items) != st.chats1Len ||
+		a.chats[0].top != st.chats0Top || a.chats[1].top != st.chats1Top {
+		return false
+	}
+	nowUnix := now.Unix()
+	if nowUnix >= st.dayEnd || (st.historyExpires > 0 && nowUnix >= st.historyExpires) {
+		return false
+	}
+	if a.p.graphics != nil && (a.p.graphics.resized || a.p.graphics.upload != nil || a.p.graphics.render != nil) {
+		return false
+	}
+	d := a.drafts[a.selected.ID]
+	var empty draft
+	if d == nil {
+		d = &empty
+	}
+	if d.replyTo != st.replyTo || d.replyAt != st.replyAt || d.replyExpiry != st.replyExpiry ||
+		d.pending != st.dPending || d.issue != st.dIssue || len(d.unsent) != st.dUnsentLen ||
+		(d.value != "") != st.dHadValue {
+		return false
+	}
+	if d.replyTo != "" && d.replyExpiry > 0 && d.replyExpiry <= nowUnix {
+		return false
+	}
+	lines, col, row := a.cachedComposerLayout(d, st.inputWidth)
+	count := min(len(lines), 4, max(1, p.height-9))
+	if count != st.inputRows {
+		return false
+	}
+	y0, y1 := st.inputY, st.inputY+count
+	// Avoid mutating shared cluster tables if composer rows contain multi-rune clusters.
+	for y := y0; y < y1; y++ {
+		if p.prevRowCl[y] {
+			return false
+		}
+	}
+	l := a.layout
+	x := l.mainX + 1
+	width := l.mainWidth - 2
+	p.beginRows(x, y0, y1)
+	p.cursorX, p.cursorY = x+2+col, y0+row-max(0, row-count+1)
+	p.putRune(x, y0, '›', p.accent)
+	if d.value == "" {
+		hint := "Escribe un mensaje…"
+		if a.selected.ID == "" {
+			hint = "Selecciona un chat"
+		}
+		p.put(x+2, y0, l.inputWidth, hint, p.muted)
+	} else {
+		start := max(0, row-count+1)
+		for i, ln := range lines[start : start+count] {
+			p.put(x+2, y0+i, width-2, ln.text, p.text)
+		}
+	}
+	if len(p.clusters) > 0 {
+		// Composer just introduced a grapheme cluster; fall back to full draw so
+		// cluster indices remain globally consistent.
+		st.valid = false
+		return false
+	}
+	p.showRows(y0, y1)
+	return true
+}
 
 func (a *app) draw() {
+	now := time.Now()
+	if a.tryFastComposerDraw(now) {
+		return
+	}
+	a.composerState.valid = false
 	p := a.p
 	p.begin()
 	if p.reports != nil && !p.probed && a.display.ShowMedia && a.interactive() && a.active() {
@@ -30,6 +165,7 @@ func (a *app) draw() {
 	}
 	w, h := p.width, p.height
 	a.layout = layout{tooSmall: w < 32 || h < 11}
+	keepGraphics := false
 	a.syncWindow()
 	switch {
 	case a.hidden:
@@ -54,10 +190,20 @@ func (a *app) draw() {
 	case a.layout.tooSmall:
 		p.center(h/2, "Amplía a 32 × 11", p.muted)
 	default:
-		now := time.Now()
+		keepGraphics = a.display.ShowMedia && a.previews.source != nil
 		if !a.drawZoom(now) {
 			a.drawClient(now)
 		}
+	}
+	if a.history.pruned {
+		a.history.pruned = false
+		a.previewCache.clear()
+		if p.graphics != nil {
+			p.graphics.purgeNext = true
+		}
+	}
+	if p.graphics != nil {
+		p.graphics.keepHidden = keepGraphics
 	}
 	if a.blurred {
 		p.cursorX, p.cursorY = -1, -1
@@ -65,14 +211,75 @@ func (a *app) draw() {
 	p.show(a.sync)
 	a.sync = false
 	a.loadVisiblePreview()
-	a.scheduleRecovery()
+	a.scheduleRecovery(now)
+	a.snapshotComposerFastState()
+}
+
+func (a *app) snapshotComposerFastState() {
+	if a.hidden || a.blurred || a.help || a.revalidating || a.window != nil || a.status.State == "loading" ||
+		!a.interactive() || a.opts.ReadOnly || a.focus != composer || a.history.zoom != "" ||
+		a.layout.tooSmall || a.layout.mainWidth <= 0 || a.previews.busy ||
+		a.recovery.done != nil || a.recovery.after != nil {
+		return
+	}
+	d := a.drafts[a.selected.ID]
+	var empty draft
+	if d == nil {
+		d = &empty
+	}
+	count := min(len(a.composerLines), 4, max(1, a.p.height-9))
+	if a.composerLines == nil {
+		count = 1
+	}
+	a.composerState = composerFastState{
+		valid:          true,
+		width:          a.p.width,
+		height:         a.p.height,
+		screen:         a.p.screen,
+		graphics:       a.p.graphics,
+		focus:          a.focus,
+		selectedID:     a.selected.ID,
+		selectedName:   a.selected.Name,
+		selectedGroup:  a.selected.Group,
+		selectedUnread: a.selected.Unread,
+		selectedTS:     a.selected.Timestamp,
+		group:          a.group,
+		status:         a.status,
+		display:        a.display,
+		notice:         a.notice,
+		noticeStyle:    a.noticeStyle,
+		historyRev:     a.history.rev,
+		historyScroll:  a.history.scroll,
+		historyLen:     len(a.history.items),
+		historyRows:    len(a.history.rows),
+		historyLoading: a.history.loading,
+		historyZoom:    a.history.zoom,
+		previewCount:   len(a.history.previews),
+		chatsRev:       a.chatsRev,
+		chats0Len:      len(a.chats[0].items),
+		chats1Len:      len(a.chats[1].items),
+		chats0Top:      a.chats[0].top,
+		chats1Top:      a.chats[1].top,
+		replyTo:        d.replyTo,
+		replyAt:        d.replyAt,
+		replyExpiry:    d.replyExpiry,
+		dPending:       d.pending,
+		dIssue:         d.issue,
+		dUnsentLen:     len(d.unsent),
+		dHadValue:      d.value != "",
+		inputY:         a.layout.inputY,
+		inputRows:      count,
+		inputWidth:     a.layout.inputWidth,
+		bodyRows:       a.layout.bodyRows,
+		dayEnd:         a.dayEnd,
+		historyExpires: a.history.expires,
+	}
 }
 
 func (a *app) drawClient(now time.Time) {
 	p, l := a.p, &a.layout
 	w, h := p.width, p.height
-	todayStart, todayEnd := dayBounds(now)
-	yestStart := time.Unix(todayStart, 0).AddDate(0, 0, -1).Unix()
+	todayStart, todayEnd, yestStart := a.cachedDayBounds(now)
 	switch {
 	case w >= 74:
 		l.sidebar = max(24, min(38, w*3/10))
@@ -133,7 +340,8 @@ func (a *app) drawSidebar(todayStart, todayEnd, yestStart int64) {
 		p.putRune(1, 2, '/', p.accent)
 		p.input(3, 2, width-4, a.search)
 	} else if a.search.value != "" {
-		p.put(1, 2, width-2, elide("/ "+a.search.value, width-2), p.name)
+		p.put(1, 2, 2, "/ ", p.name)
+		p.putElided(3, 2, width-4, a.search.value, p.name)
 	} else {
 		p.put(1, 2, width-2, "/ Buscar chats", p.muted)
 	}
@@ -282,7 +490,7 @@ func (a *app) drawChat(chat model.Chat, y int, todayStart, todayEnd, yestStart i
 		x -= len(badge) + 1
 		p.putASCII(x, y, len(badge), badge, s)
 	}
-	p.put(2, y, x-3, elide(chatName(chat), x-3), nameStyle)
+	p.putElided(2, y, x-3, chatName(chat), nameStyle)
 }
 
 func (a *app) drawHeader() {
@@ -301,15 +509,21 @@ func (a *app) drawHeader() {
 		p.put(end, 0, statusW, status, style)
 		end -= 2
 	}
-	name, id := chatName(chat), identifier(chat)
+	hc := &a.headerCache
+	if hc.rawID != chat.ID || hc.rawName != chat.Name {
+		hc.rawID, hc.rawName = chat.ID, chat.Name
+		hc.cleanName, hc.cleanID = chatName(chat), identifier(chat)
+	}
+	name, id := hc.cleanName, hc.cleanID
 	if id == name {
-		p.put(x, 0, end-x, elide(name, end-x), p.bold)
+		p.putElided(x, 0, end-x, name, p.bold)
 		return
 	}
-	id = elide(id, max(10, end-x-9))
-	name = elide(name, end-x-cells(id)-3)
-	x = p.put(x, 0, end-x, name, p.bold)
-	p.put(x+2, 0, end-x-2, id, p.muted)
+	idMax := max(10, end-x-9)
+	idW := min(cells(id), idMax)
+	nameMax := end - x - idW - 3
+	x = p.putElided(x, 0, nameMax, name, p.bold)
+	p.putElided(x+2, 0, min(idMax, end-x-2), id, p.muted)
 }
 
 func (a *app) drawComposer(now time.Time) {
@@ -321,8 +535,7 @@ func (a *app) drawComposer(now time.Time) {
 	if d == nil {
 		d = &empty
 	}
-	lines, col, row := d.layoutInto(a.composerLines, l.inputWidth)
-	a.composerLines = lines
+	lines, col, row := a.cachedComposerLayout(d, l.inputWidth)
 	count := min(len(lines), 4, max(1, p.height-9))
 	start := max(0, row-count+1)
 	info := ""
@@ -344,25 +557,12 @@ func (a *app) drawComposer(now time.Time) {
 	case d.replyTo != "":
 		// Derive the preview from the live index. Storing a copy in the
 		// draft could resurrect a message after deletion or expiration.
-		info, infoStyle = "↳ "+time.Unix(d.replyAt, 0).Format("02/01/2006 15:04"), p.name
-		for _, m := range a.history.items {
-			if m.ID == d.replyTo {
-				if m.Kind == "deleted" {
-					info, infoStyle = "Mensaje eliminado. Esc cancela la respuesta.", p.warning
-				} else {
-					info = "↳ " + sender(m, a.selected) + "  " + plain(m.Text, false)
-				}
-				break
-			}
-		}
-		if d.replyExpiry > 0 && d.replyExpiry <= now.Unix() {
-			info, infoStyle = "Mensaje caducado. Esc cancela la respuesta.", p.warning
-		}
+		info, infoStyle = a.replyBanner(d, now.Unix())
 	}
 	l.inputY = p.height - 2 - count
 	rule := l.inputY - 1
 	if info != "" {
-		p.put(x, rule, width, elide(info, width), infoStyle)
+		p.putElided(x, rule, width, info, infoStyle)
 		rule--
 	}
 	l.bodyRows = rule - 2
@@ -377,7 +577,7 @@ func (a *app) drawComposer(now time.Time) {
 		return
 	}
 	if a.opts.ReadOnly {
-		p.put(x, y, width, elide("Solo lectura · Ctrl+F busca mensajes", width), p.muted)
+		p.putElided(x, y, width, "Solo lectura · Ctrl+F busca mensajes", p.muted)
 		return
 	}
 	promptStyle := p.muted
@@ -401,54 +601,74 @@ func (a *app) drawComposer(now time.Time) {
 	}
 }
 
+func (a *app) replyBanner(d *draft, now int64) (string, styleID) {
+	const expired = "Mensaje caducado. Esc cancela la respuesta."
+	if d.replyExpiry > 0 && d.replyExpiry <= now {
+		return expired, a.p.warning
+	}
+	for _, m := range a.history.items {
+		if m.ID != d.replyTo {
+			continue
+		}
+		if m.ExpiresAt > 0 && m.ExpiresAt <= now {
+			return expired, a.p.warning
+		}
+		if m.Kind == "deleted" {
+			return "Mensaje eliminado. Esc cancela la respuesta.", a.p.warning
+		}
+		return "↳ " + sender(m, a.selected) + "  " + plain(m.Text, false), a.p.name
+	}
+	return "↳ " + time.Unix(d.replyAt, 0).Format("02/01/2006 15:04"), a.p.name
+}
+
 func (a *app) drawFooter() {
 	p := a.p
 	y := p.height - 1
 	if a.notice != "" {
-		p.put(1, y, p.width-2, elide(a.notice, p.width-2), a.noticeStyle)
+		p.putElided(1, y, p.width-2, a.notice, a.noticeStyle)
 		return
 	}
 	if a.status.State == "error" && a.status.Detail != "" {
-		p.put(1, y, p.width-2, elide(plain(a.status.Detail, false), p.width-2), p.warning)
+		p.putElided(1, y, p.width-2, plain(a.status.Detail, false), p.warning)
 		return
 	}
 	// Leave room for privacy and help even when the contextual shortcuts
-	// change. Compose the rest in place, without allocating per frame.
-	var actions []string
+	// change. Use precomputed static hint specs with zero per-frame allocations.
+	var actions []hintSpec
 	switch {
 	case a.focus == list:
-		actions = []string{"↑↓ Elegir", "Intro Abrir", "/ Buscar"}
+		actions = footerListHints
 	case a.focus == findChat:
-		actions = []string{"↑↓ Elegir", "Intro Abrir", "Esc Limpiar"}
+		actions = footerFindChatHints
 	case a.focus == selectReply:
-		actions = []string{"↑↓ Elegir", "Intro Responder", "Esc Cancelar"}
+		actions = footerReplyHints
 	case a.focus == findText || a.opts.ReadOnly:
-		actions = []string{"↑↓ Desplazar", "Esc Volver"}
+		actions = footerReadOnlyHints
 	default:
-		actions = []string{"Intro Enviar", "Esc Volver", "^R Responder"}
+		actions = footerComposerHints
 	}
 	if p.width < 80 {
 		// Two-column gaps on compact screens. Keep the three common
 		// shortcuts reachable even in the narrowest conversation.
 		room := p.width - 1 - len("^P Ocultar  F1 Ayuda  ^C Salir")
 		for i, action := range actions {
-			room -= cells(action) + 2
+			room -= action.width + 2
 			if room < 0 {
 				actions = actions[:i]
 				break
 			}
 		}
 	}
-	x := p.hintsFrom(1, y, actions...)
-	x = p.hintsFrom(x, y, "^P Ocultar", "F1 Ayuda", "^C Salir")
+	x := p.hintSpecsFrom(1, y, actions)
+	x = p.hintSpecsFrom(x, y, footerCommonHints)
 	if a.previews.source != nil && !a.layout.media {
-		x = p.hintsFrom(x, y, "F2 Fotos")
+		x = p.hintSpecsFrom(x, y, footerPhotosHint)
 	}
-	privacy := "F3 Privacidad"
 	if x+13 > p.width {
-		privacy = "F3 Foco"
+		p.hintSpecsFrom(x, y, footerTailShortHints)
+	} else {
+		p.hintSpecsFrom(x, y, footerTailLongHints)
 	}
-	p.hintsFrom(x, y, privacy, "^F Mensajes", "^G Chats/grupos")
 }
 
 func (a *app) drawHelp() {

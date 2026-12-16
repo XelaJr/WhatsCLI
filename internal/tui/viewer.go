@@ -129,6 +129,7 @@ func (a *app) drawZoom(now time.Time) bool {
 		e := h.previews[area.id]
 		if !e.ready() || (e.message.ExpiresAt != 0 && e.message.ExpiresAt <= now.Unix()) {
 			delete(h.previews, area.id)
+			h.pruned = true
 			continue
 		}
 		items = append(items, area)
@@ -233,6 +234,7 @@ func (a *app) drawNativeImage(entry *preview) {
 	}
 	cell := g.cellSize()
 	pos := d.position(pic, cell, image.Pt(p.width-2, p.height-5))
+	pos.ephemeral = pic == d.full || entry.message.ExpiresAt > 0
 	g.next = append(g.next, pos)
 	ready := g.protocol == kittyProtocol && len(pic.data) <= burstBytes ||
 		len(g.last) > 0 && g.last[0].src == pic && (g.protocol == kittyProtocol || g.last[0].id == paintedRaster)

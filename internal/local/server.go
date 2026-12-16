@@ -32,15 +32,22 @@ const (
 )
 
 type request struct {
-	Version    int
-	Generation string
-	Method     string
-	ID         string
-	Chats      model.ChatQuery
-	Messages   model.MessageQuery
-	Send       model.SendRequest
-	Deadline   int64
+	Version    int                `json:",omitempty"`
+	Generation string             `json:",omitempty"`
+	Method     string             `json:",omitempty"`
+	ID         string             `json:",omitempty"`
+	Chats      model.ChatQuery    `json:",omitzero"`
+	Messages   model.MessageQuery `json:",omitzero"`
+	Send       model.SendRequest  `json:",omitzero"`
+	Deadline   int64              `json:",omitempty"`
+	Hello      bool               `json:",omitempty"`
+	Demo       *bool              `json:",omitempty"`
 }
+
+var (
+	serverReaderPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 8192) }}
+	serverWriterPool = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, 16384) }}
+)
 
 type response struct {
 	Code       string          `json:",omitempty"`
@@ -57,6 +64,7 @@ type response struct {
 type Server struct {
 	api        model.Access
 	write      bool
+	demo       bool
 	generation string
 	listener   net.Listener
 	cancel     context.CancelFunc
@@ -65,6 +73,12 @@ type Server struct {
 
 // Listen requires the caller to hold the profile lock.
 func Listen(ctx context.Context, path string, api model.Access, write bool) (*Server, error) {
+	op, done := context.WithTimeout(ctx, 4*time.Second)
+	st, err := api.Status(op)
+	done()
+	if err != nil {
+		return nil, err
+	}
 	ln, err := listen(path)
 	if err != nil {
 		return nil, err
@@ -72,7 +86,7 @@ func Listen(ctx context.Context, path string, api model.Access, write bool) (*Se
 	ctx, cancel := context.WithCancel(ctx)
 	var id [16]byte
 	rand.Read(id[:])
-	s := &Server{api: api, write: write, generation: hex.EncodeToString(id[:]), listener: ln, cancel: cancel}
+	s := &Server{api: api, write: write, demo: st.Demo, generation: hex.EncodeToString(id[:]), listener: ln, cancel: cancel}
 	s.wg.Go(func() {
 		slots := make(chan struct{}, 64)
 		for {
@@ -80,15 +94,14 @@ func Listen(ctx context.Context, path string, api model.Access, write bool) (*Se
 			if err != nil {
 				return
 			}
-			if !sameUser(conn, true) {
-				conn.Close()
-				continue
-			}
 			select {
 			case slots <- struct{}{}:
 				s.wg.Go(func() {
 					defer func() { <-slots }()
 					defer conn.Close()
+					if !sameUser(conn, true) {
+						return
+					}
 					s.handle(ctx, conn)
 				})
 			default:
@@ -138,8 +151,22 @@ func (s *Server) handle(parent context.Context, conn net.Conn) {
 	stop := context.AfterFunc(parent, func() { conn.Close() })
 	defer stop()
 
-	br := bufio.NewReaderSize(conn, 8192)
-	bw := bufio.NewWriterSize(conn, 16384)
+	br := serverReaderPool.Get().(*bufio.Reader)
+	br.Reset(conn)
+	bw := serverWriterPool.Get().(*bufio.Writer)
+	bw.Reset(conn)
+	var watchDone chan struct{}
+	defer func() {
+		if watchDone != nil {
+			_ = conn.Close()
+			<-watchDone
+		}
+		br.Reset(nil)
+		serverReaderPool.Put(br)
+		bw.Reset(nil)
+		serverWriterPool.Put(bw)
+	}()
+
 	out := json.NewEncoder(bw)
 	writeResp := func(resp response) bool {
 		if out.Encode(resp) != nil || bw.Flush() != nil {
@@ -148,6 +175,7 @@ func (s *Server) handle(parent context.Context, conn net.Conn) {
 		return true
 	}
 
+	var rd bytes.Reader
 	first := true
 	for {
 		if first {
@@ -165,7 +193,8 @@ func (s *Server) handle(parent context.Context, conn net.Conn) {
 		}
 		first = false
 		var r request
-		dec := json.NewDecoder(bytes.NewReader(line))
+		rd.Reset(line)
+		dec := json.NewDecoder(&rd)
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&r); err != nil || r.Version != version {
 			conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
@@ -175,28 +204,34 @@ func (s *Server) handle(parent context.Context, conn net.Conn) {
 		conn.SetReadDeadline(time.Time{})
 		conn.SetWriteDeadline(time.Now().Add(requestTimeout + 5*time.Second))
 		if r.Method == "hello" {
-			op, done := context.WithTimeout(ctx, 4*time.Second)
-			st, err := s.api.Status(op)
-			done()
-			if err != nil {
-				if !writeResp(response{Code: model.Code(err)}) {
-					return
-				}
-				continue
-			}
-			if !writeResp(response{Generation: s.generation, Write: s.write, Demo: st.Demo}) {
+			if !writeResp(response{Generation: s.generation, Write: s.write, Demo: s.demo}) {
 				return
 			}
 			continue
 		}
-		if r.Generation != s.generation {
+		oneShotHello := false
+		if r.Hello && r.Generation == "" {
+			switch r.Method {
+			case "status", "chat", "chats", "messages":
+			default:
+				_ = writeResp(response{Code: "closed"})
+				return
+			}
+			if r.Demo != nil && *r.Demo != s.demo {
+				_ = writeResp(response{Code: "forbidden"})
+				return
+			}
+			oneShotHello = true
+		} else if r.Generation != s.generation {
 			_ = writeResp(response{Code: "closed"})
 			return
 		}
 		// Long-lived subscriptions and sends run one-per-connection so a
 		// client disconnect immediately cancels in-flight work.
 		if r.Method == "subscribe" || r.Method == "send" {
+			watchDone = make(chan struct{})
 			go func() {
+				defer close(watchDone)
 				_, _ = br.ReadByte()
 				cancel()
 			}()
@@ -227,6 +262,11 @@ func (s *Server) handle(parent context.Context, conn net.Conn) {
 		done()
 		if err != nil {
 			result = response{Code: model.Code(err)}
+		}
+		if oneShotHello {
+			result.Generation = s.generation
+			result.Write = s.write
+			result.Demo = s.demo
 		}
 		if !writeResp(result) {
 			return

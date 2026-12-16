@@ -23,10 +23,9 @@ func (a *app) event(ev tcell.Event) bool {
 		a.p.probed = false
 		// tcell already invalidates text on resize. Sync also erases
 		// Kitty's image IDs, so just replace their placements here.
-		if g := a.p.graphics; g != nil && len(g.last) > 0 {
+		if g := a.p.graphics; g != nil {
 			g.resized = true
-		} else {
-			a.sync = true
+			g.hasCell = false
 		}
 	case *tcell.EventFocus:
 		wasBlurred := a.blurred
@@ -235,7 +234,8 @@ func (a *app) key(ev *tcell.EventKey) bool {
 			if d.value == "" {
 				a.scroll(-step)
 			} else {
-				d.vertical(step, a.layout.inputWidth)
+				lines, x, y := a.cachedComposerLayout(d, a.layout.inputWidth)
+				d.verticalWith(step, lines, x, y)
 			}
 		}
 	default:

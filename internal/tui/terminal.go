@@ -152,6 +152,10 @@ func (t *imageTTY) Read(p []byte) (int, error) {
 		t.parser = reportParser{paste: t.parser.paste}
 	}
 	enabled := time.Now().UnixNano() <= until
+	if !enabled && !t.parser.paste && t.parser.n == 0 {
+		t.until.CompareAndSwap(until, 0)
+		return n, err
+	}
 	if (enabled || t.parser.paste || t.parser.n != 0) && t.parser.feed(p[:n]) && enabled {
 		select {
 		case <-t.report:

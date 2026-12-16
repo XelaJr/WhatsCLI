@@ -59,10 +59,20 @@ func ValidateSend(r model.SendRequest) error {
 		len(r.Text) > model.MaxTextBytes || !utf8.ValidString(r.Text) || strings.TrimSpace(r.Text) == "" {
 		return model.ErrInvalid
 	}
-	for _, c := range r.Text {
-		if (unicode.IsControl(c) && c != '\n' && c != '\t') || unicode.Is(unicode.Bidi_Control, c) {
+	for i := 0; i < len(r.Text); {
+		b := r.Text[i]
+		if b < utf8.RuneSelf {
+			if (b < ' ' && b != '\n' && b != '\t') || b == 0x7f {
+				return model.ErrInvalid
+			}
+			i++
+			continue
+		}
+		c, sz := utf8.DecodeRuneInString(r.Text[i:])
+		if unicode.IsControl(c) || unicode.Is(unicode.Bidi_Control, c) {
 			return model.ErrInvalid
 		}
+		i += sz
 	}
 	for i := range len(r.ReplyTo) {
 		if r.ReplyTo[i] < '!' || r.ReplyTo[i] > '~' {

@@ -4,6 +4,7 @@ package wa
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
+
+const mediaWarmCooldown = 5 * time.Minute
 
 func init() {
 	// Make the linked client identifiable in the phone's device list.
@@ -62,6 +65,11 @@ type Client struct {
 	recoveries                 chan struct{}
 	mediaRequest               atomic.Pointer[mediaRequest]
 	groupsOnce                 sync.Once
+	inflightMu                 sync.Mutex
+	inflight                   map[[sha256.Size]byte]*imageFlight
+	mediaWarmMu                sync.Mutex
+	mediaWarmAt                time.Time
+	mediaWarming               bool
 }
 
 // New opens an existing device or prepares a fresh device in memory. It does
@@ -95,7 +103,18 @@ func New(ctx context.Context, db *sql.DB, sink model.Sink) (*Client, error) {
 		return nil, errors.New("hay varias sesiones de WhatsApp en este perfil")
 	}
 	transport := whatsmeow.NewClient(device, nil)
-	transport.SetMediaHTTPClient(&http.Client{Transport: previewTransport{http.DefaultTransport}})
+	var baseTransport http.RoundTripper = http.DefaultTransport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		t := dt.Clone()
+		t.MaxIdleConns = 16
+		t.MaxIdleConnsPerHost = 8
+		t.ForceAttemptHTTP2 = true
+		t.ReadBufferSize = 64 << 10
+		t.WriteBufferSize = 16 << 10
+		t.IdleConnTimeout = 90 * time.Second
+		baseTransport = t
+	}
+	transport.SetMediaHTTPClient(&http.Client{Transport: previewTransport{baseTransport}})
 	transport.InitialAutoReconnect = device.ID != nil
 	// Defer acknowledgement of incoming messages until Apply succeeds. Never
 	// persist the library's additional retry/decrypted payload caches.
@@ -114,7 +133,7 @@ func New(ctx context.Context, db *sql.DB, sink model.Sink) (*Client, error) {
 		bootstrapDone: device.ID != nil,
 		imports:       make(chan struct{}, 1),
 		outbound:      make(chan struct{}, 1),
-		downloads:     make(chan struct{}, 1),
+		downloads:     make(chan struct{}, 4),
 		recoveries:    make(chan struct{}, 1),
 		book:          directory{lids: container.LIDMap},
 	}
@@ -157,6 +176,9 @@ func (c *Client) Start(ctx context.Context, allowPair bool) error {
 	c.update(func(s *model.Status) { s.State = "connecting" })
 	c.workers.Go(c.runImports)
 	c.workers.Go(func() {
+		if lids, ok := c.book.lids.(*sqlstore.CachedLIDMap); ok {
+			_ = lids.FillCache(c.ctx)
+		}
 		if !c.initialLink {
 			c.syncContacts(false)
 		}
@@ -214,7 +236,8 @@ func (c *Client) update(change func(*model.Status)) {
 	if next == *prev {
 		return
 	}
-	c.state.Store(&next)
+	snap := next
+	c.state.Store(&snap)
 	c.sink.SetStatus(next)
 }
 

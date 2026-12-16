@@ -15,6 +15,22 @@ func plain(s string, multiline bool) string {
 	n := len(s)
 	i := 0
 	if multiline {
+		for i+8 <= n {
+			b0, b1, b2, b3 := s[i], s[i+1], s[i+2], s[i+3]
+			b4, b5, b6, b7 := s[i+4], s[i+5], s[i+6], s[i+7]
+			if ((b0 >= ' ' && b0 <= '~') || b0 == '\n') &&
+				((b1 >= ' ' && b1 <= '~') || b1 == '\n') &&
+				((b2 >= ' ' && b2 <= '~') || b2 == '\n') &&
+				((b3 >= ' ' && b3 <= '~') || b3 == '\n') &&
+				((b4 >= ' ' && b4 <= '~') || b4 == '\n') &&
+				((b5 >= ' ' && b5 <= '~') || b5 == '\n') &&
+				((b6 >= ' ' && b6 <= '~') || b6 == '\n') &&
+				((b7 >= ' ' && b7 <= '~') || b7 == '\n') {
+				i += 8
+				continue
+			}
+			break
+		}
 		for i < n {
 			b := s[i]
 			if (b >= ' ' && b <= '~') || b == '\n' {
@@ -36,6 +52,10 @@ func plain(s string, multiline bool) string {
 				i += 2
 				continue
 			}
+			if b >= 0xe4 && b <= 0xe9 && i+2 < n && s[i+1]&0xc0 == 0x80 && s[i+2]&0xc0 == 0x80 {
+				i += 3
+				continue
+			}
 			if b == 0xf0 && i+3 < n && s[i+1] == 0x9f && s[i+2]&0xc0 == 0x80 && s[i+3]&0xc0 == 0x80 {
 				i += 4
 				continue
@@ -50,6 +70,18 @@ func plain(s string, multiline bool) string {
 			i += sz
 		}
 	} else {
+		for i+8 <= n {
+			b0, b1, b2, b3 := s[i], s[i+1], s[i+2], s[i+3]
+			b4, b5, b6, b7 := s[i+4], s[i+5], s[i+6], s[i+7]
+			if (b0 >= ' ' && b0 <= '~') && (b1 >= ' ' && b1 <= '~') &&
+				(b2 >= ' ' && b2 <= '~') && (b3 >= ' ' && b3 <= '~') &&
+				(b4 >= ' ' && b4 <= '~') && (b5 >= ' ' && b5 <= '~') &&
+				(b6 >= ' ' && b6 <= '~') && (b7 >= ' ' && b7 <= '~') {
+				i += 8
+				continue
+			}
+			break
+		}
 		for i < n {
 			b := s[i]
 			if b >= ' ' && b <= '~' {
@@ -69,6 +101,10 @@ func plain(s string, multiline bool) string {
 			}
 			if b >= 0xc3 && b <= 0xd7 && i+1 < n && s[i+1]&0xc0 == 0x80 {
 				i += 2
+				continue
+			}
+			if b >= 0xe4 && b <= 0xe9 && i+2 < n && s[i+1]&0xc0 == 0x80 && s[i+2]&0xc0 == 0x80 {
+				i += 3
 				continue
 			}
 			if b == 0xf0 && i+3 < n && s[i+1] == 0x9f && s[i+2]&0xc0 == 0x80 && s[i+3]&0xc0 == 0x80 {
@@ -140,13 +176,38 @@ func cells(s string) int {
 	w := 0
 	i := 0
 	for i < n {
-		r, sz, ok := nextSafeSingleCell(s, i)
+		_, sz, ok := nextSafeSingleCell(s, i)
 		if !ok || !canFollowDirectly(s, i+sz) {
-			return w + uniseg.StringWidth(s[i:])
+			break
 		}
-		_ = r
 		w++
 		i += sz
+	}
+	if i == n {
+		return w
+	}
+	rest := s[i:]
+	state := -1
+	for rest != "" {
+		_, nextRest, cw, next := uniseg.FirstGraphemeClusterInString(rest, state)
+		w += cw
+		state, rest = next, nextRest
+		if state == 0 && rest != "" {
+			j := 0
+			m := len(rest)
+			for j < m {
+				_, sz, ok := nextSafeSingleCell(rest, j)
+				if !ok || !canFollowDirectly(rest, j+sz) {
+					break
+				}
+				w++
+				j += sz
+			}
+			if j > 0 {
+				rest = rest[j:]
+				state = -1
+			}
+		}
 	}
 	return w
 }
@@ -170,7 +231,7 @@ func fit(s string, width int) string {
 		return s[:i]
 	}
 	state := -1
-	for len(s) > i {
+	for i < n {
 		cluster, _, size, next := uniseg.FirstGraphemeClusterInString(s[i:], state)
 		if size > width {
 			break
@@ -178,18 +239,67 @@ func fit(s string, width int) string {
 		i += len(cluster)
 		width -= size
 		state = next
+		if state == 0 && width > 0 && i < n {
+			for i < n && width > 0 {
+				_, sz, ok := nextSafeSingleCell(s, i)
+				if !ok || !canFollowDirectly(s, i+sz) {
+					break
+				}
+				i += sz
+				width--
+			}
+			state = -1
+		}
 	}
 	return s[:i]
 }
 
+// Single-pass elide: avoids scanning the prefix twice when truncation occurs.
 func elide(s string, width int) string {
 	if width < 1 {
 		return ""
 	}
-	if len(s) <= width || len(fit(s, width)) == len(s) {
+	if len(s) <= width {
 		return s
 	}
-	return fit(s, width-1) + "…"
+	n := len(s)
+	i := 0
+	rem := width
+	cut := 0
+	for i < n && rem > 0 {
+		_, sz, ok := nextSafeSingleCell(s, i)
+		if !ok || !canFollowDirectly(s, i+sz) {
+			break
+		}
+		if rem == 1 {
+			cut = i
+		}
+		i += sz
+		rem--
+	}
+	if i == n {
+		return s
+	}
+	if rem == 0 {
+		return s[:cut] + "…"
+	}
+	// The single-cell prefix already fits alongside the ellipsis,
+	// even if the next grapheme takes all remaining columns.
+	cut = i
+	state := -1
+	for i < n {
+		cluster, _, size, next := uniseg.FirstGraphemeClusterInString(s[i:], state)
+		if size > rem {
+			return s[:cut] + "…"
+		}
+		if rem > 1 && size <= rem-1 {
+			cut = i + len(cluster)
+		}
+		i += len(cluster)
+		rem -= size
+		state = next
+	}
+	return s
 }
 
 type line struct {
@@ -226,9 +336,23 @@ func walkLines(text string, width int, yield func(line)) {
 		}
 		var step, w, next int
 		var isSpace bool
-		if _, sz, ok := nextSafeSingleCell(text, i); ok && canFollowDirectly(text, i+sz) {
+		if b < utf8.RuneSelf {
+			if b >= ' ' && b <= '~' && (i+1 == n || text[i+1] < utf8.RuneSelf || text[i+1] == 0xc3) {
+				step, w, next = 1, 1, -1
+				isSpace = b == ' '
+			} else if _, sz, ok := nextSafeSingleCell(text, i); ok && canFollowDirectly(text, i+sz) {
+				step, w, next = sz, 1, -1
+				isSpace = b == ' '
+			} else {
+				var g string
+				g, _, w, next = uniseg.FirstGraphemeClusterInString(text[i:], state)
+				step = len(g)
+				isSpace = g == " "
+			}
+		} else if b == 0xc3 && i+1 < n && text[i+1]&0xc0 == 0x80 && (i+2 == n || text[i+2] < utf8.RuneSelf || text[i+2] == 0xc3) {
+			step, w, next = 2, 1, -1
+		} else if _, sz, ok := nextSafeSingleCell(text, i); ok && canFollowDirectly(text, i+sz) {
 			step, w, next = sz, 1, -1
-			isSpace = b == ' '
 		} else {
 			var g string
 			g, _, w, next = uniseg.FirstGraphemeClusterInString(text[i:], state)
@@ -275,6 +399,10 @@ func (e *editor) insert(s string, limit int) bool {
 	// Inserting a joiner or a flag in the middle can merge the clusters
 	// on either side of the cursor.
 	if e.pos > 0 && e.pos < len(e.value) {
+		if e.value[e.pos-1] < utf8.RuneSelf && e.value[e.pos] < utf8.RuneSelf &&
+			e.value[e.pos-1] != '\r' {
+			return true
+		}
 		e.pos = e.after(e.before(e.pos))
 	}
 	return true
@@ -284,11 +412,34 @@ func (e editor) before(pos int) int {
 	if pos == 0 {
 		return 0
 	}
-	if e.value[pos-1] < utf8.RuneSelf {
+	b := e.value[pos-1]
+	if b < utf8.RuneSelf {
 		return pos - 1
 	}
-	// Only the current logical line can contribute to the last cluster.
-	i := strings.LastIndexByte(e.value[:pos], '\n') + 1
+	// Fast O(1) path for precomposed Latin-1 (Spanish accents á, é, í, ó, ú, ñ, etc.)
+	// when preceded by ASCII or start of string (guaranteed standalone grapheme).
+	if pos >= 2 {
+		prev := e.value[pos-2]
+		if (prev == 0xc3 && b >= 0x80 && b <= 0xbf) || (prev == 0xc2 && b >= 0xa0 && b <= 0xbf && b != 0xad) {
+			if pos == 2 || e.value[pos-3] < utf8.RuneSelf {
+				return pos - 2
+			}
+		}
+	}
+	// Walk back to the nearest safe ASCII boundary, keeping one preceding ASCII
+	// base rune in case pos ends with a combining mark (e.g. "e\u0301").
+	i := pos - 1
+	for i > 0 {
+		c := e.value[i-1]
+		if c == '\n' {
+			break
+		}
+		if c >= ' ' && c <= '~' {
+			i--
+			break
+		}
+		i--
+	}
 	state := -1
 	for {
 		g, _, _, next := uniseg.FirstGraphemeClusterInString(e.value[i:pos], state)
@@ -301,6 +452,12 @@ func (e editor) before(pos int) int {
 }
 
 func (e editor) after(pos int) int {
+	if pos >= len(e.value) {
+		return pos
+	}
+	if _, sz, ok := nextSafeSingleCell(e.value, pos); ok && canFollowDirectly(e.value, pos+sz) {
+		return pos + sz
+	}
 	g, _, _, _ := uniseg.FirstGraphemeClusterInString(e.value[pos:], -1)
 	return pos + len(g)
 }
@@ -342,6 +499,10 @@ func (e editor) layoutInto(dst []line, width int) (lines []line, x, y int) {
 
 func (e *editor) vertical(direction, width int) {
 	lines, x, y := e.layout(width)
+	e.verticalWith(direction, lines, x, y)
+}
+
+func (e *editor) verticalWith(direction int, lines []line, x, y int) {
 	next := y + direction
 	if next < 0 || next >= len(lines) {
 		return

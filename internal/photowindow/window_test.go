@@ -79,3 +79,37 @@ func TestOriginalPixelsRemainExactAfterPan(t *testing.T) {
 		t.Fatal("stretched a small image above 100%")
 	}
 }
+
+func benchSourceRGBA(w, h int) *image.RGBA {
+	src := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		row := src.Pix[y*src.Stride:]
+		for x := range w {
+			o := x * 4
+			row[o] = byte((x*7 + y*3) & 255)
+			row[o+1] = byte((x*5 + y*11) & 255)
+			row[o+2] = byte((x*13 + y*2) & 255)
+			row[o+3] = 255
+		}
+	}
+	return src
+}
+
+func BenchmarkPhotoWindowPaintFit(b *testing.B) {
+	v := view{image: benchSourceRGBA(1536, 1024), frame: image.Pt(900, 640)}
+	dst := image.NewRGBA(image.Rectangle{Max: v.frame})
+	b.ReportAllocs()
+	for b.Loop() {
+		v.paint(dst)
+	}
+}
+
+func BenchmarkPhotoWindowPaintActual(b *testing.B) {
+	v := view{image: benchSourceRGBA(1536, 1024), frame: image.Pt(900, 640)}
+	v.zoom(true)
+	dst := image.NewRGBA(image.Rectangle{Max: v.frame})
+	b.ReportAllocs()
+	for b.Loop() {
+		v.paint(dst)
+	}
+}

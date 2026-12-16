@@ -1,12 +1,9 @@
 package main
 
 import (
-	"context"
 	"os"
-	"os/signal"
 	"runtime/debug"
 	"strings"
-	"syscall"
 
 	"github.com/XelaJr/WhatsCLI/internal/cli"
 	"github.com/XelaJr/WhatsCLI/internal/photowindow"
@@ -29,8 +26,5 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == photowindow.Argument {
 		os.Exit(photowindow.Run())
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	exit := cli.Run(ctx, os.Args[1:], buildVersion())
-	stop()
-	os.Exit(exit)
+	os.Exit(cli.RunMain(os.Args[1:], buildVersion))
 }

@@ -212,6 +212,34 @@ func TestInlineHistoryIsAppliedBeforeReceiptAndNeverJournaled(t *testing.T) {
 	}
 }
 
+func TestHistoryPausesSendsBeforeWaitingForJournal(t *testing.T) {
+	c, _ := indexedFixture(t)
+	c.api.(*syntheticAPI).historyAPI = &fakeHistory{}
+	// Hold the session connection to simulate a busy journal.
+	conn, err := c.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	waits := c.db.Stats().WaitCount
+	done := make(chan bool, 1)
+	go func() { done <- c.onEvent(historyNotice(remoteNotification())) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for c.db.Stats().WaitCount == waits {
+		if time.Now().After(deadline) {
+			t.Fatal("history did not reach the journal")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if c.state.Load().Synced {
+		t.Error("send allowed before incoming history was journaled")
+	}
+	conn.Close()
+	if !<-done || c.state.Load().Synced {
+		t.Fatal("send allowed while history was pending")
+	}
+}
+
 func TestHistoryReferencesAreRemovedWhenDeviceIsRevoked(t *testing.T) {
 	c, _ := indexedFixture(t)
 	c.api.(*syntheticAPI).historyAPI = &fakeHistory{}

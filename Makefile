@@ -4,12 +4,13 @@ PYTHON ?= python3
 PROGRAM = ./cmd/whatscli
 BINARY = bin/whatscli
 GOFLAGS ?= -mod=readonly
+SQLITE_CFLAGS = -O3 -DNDEBUG -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_PROGRESS_CALLBACK -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_DQS=0
 
 .PHONY: build run demo install test race vet check verify smoke bench bench-cli audit
 
 build:
 	@mkdir -p bin
-	CGO_ENABLED=1 "$(GO)" build $(GOFLAGS) -trimpath -ldflags="-s -w" -o $(BINARY) $(PROGRAM)
+	CGO_ENABLED=1 CGO_CFLAGS="$(CGO_CFLAGS) $(SQLITE_CFLAGS)" "$(GO)" build $(GOFLAGS) -trimpath -ldflags="-s -w" -o $(BINARY) $(PROGRAM)
 
 run: build
 	@./$(BINARY)

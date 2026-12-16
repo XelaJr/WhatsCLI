@@ -5,41 +5,76 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
 )
 
+const (
+	maxPoolSize = 8
+	maxIdleAge  = idleTimeout - 2*time.Second
+)
+
+var (
+	clientReaderPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 64<<10) }}
+	clientWriterPool = sync.Pool{New: func() any { return bufio.NewWriterSize(nil, 4<<10) }}
+)
+
 type pooledConn struct {
-	conn net.Conn
-	br   *bufio.Reader
-	bw   *bufio.Writer
+	conn     net.Conn
+	br       *bufio.Reader
+	bw       *bufio.Writer
+	enc      *json.Encoder
+	lastUsed time.Time
 }
 
 func newPooledConn(conn net.Conn) *pooledConn {
+	br := clientReaderPool.Get().(*bufio.Reader)
+	br.Reset(conn)
+	bw := clientWriterPool.Get().(*bufio.Writer)
+	bw.Reset(conn)
 	return &pooledConn{
 		conn: conn,
-		br:   bufio.NewReaderSize(conn, 16384),
-		bw:   bufio.NewWriterSize(conn, 4096),
+		br:   br,
+		bw:   bw,
+		enc:  json.NewEncoder(bw),
 	}
+}
+
+func (pc *pooledConn) close() {
+	_ = pc.conn.Close()
+	pc.br.Reset(nil)
+	clientReaderPool.Put(pc.br)
+	pc.bw.Reset(nil)
+	clientWriterPool.Put(pc.bw)
+	pc.br = nil
+	pc.bw = nil
+	pc.enc = nil
 }
 
 // Each client pins a generation. A running agent cannot accidentally keep
 // reading from a new account if another process replaces the server.
 type Client struct {
-	path       string
-	generation string
-	Writable   bool
-	Demo       bool
-	pool       chan *pooledConn
-	closed     atomic.Bool
+	endpoint     string
+	mu           sync.Mutex
+	generation   string
+	pendingHello bool
+	expectDemo   bool
+	Writable     bool
+	Demo         bool
+	pool         []*pooledConn
+	closed       bool
 }
 
 var _ model.Access = (*Client)(nil)
 
 func Connect(ctx context.Context, path string) (*Client, error) {
-	c := &Client{path: path, pool: make(chan *pooledConn, 8)}
+	ep, err := resolveEndpoint(path)
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{endpoint: ep, pool: make([]*pooledConn, 0, maxPoolSize)}
 	resp, err := c.call(ctx, request{Method: "hello"})
 	if err != nil {
 		_ = c.Close()
@@ -55,22 +90,51 @@ func Connect(ctx context.Context, path string) (*Client, error) {
 	return c, nil
 }
 
-func (c *Client) Close() error {
-	c.closed.Store(true)
-	for {
-		select {
-		case pc := <-c.pool:
-			_ = pc.conn.Close()
-		default:
-			return nil
-		}
+// ConnectOneShot dials the shared host without sending a separate hello
+// round-trip. The first read-only method call piggybacks hello + demo
+// verification so one-shot CLI commands complete in 1 IPC round-trip.
+func ConnectOneShot(ctx context.Context, path string, expectDemo bool) (*Client, error) {
+	ep, err := resolveEndpoint(path)
+	if err != nil {
+		return nil, err
 	}
+	c := &Client{
+		endpoint:     ep,
+		pendingHello: true,
+		expectDemo:   expectDemo,
+		Demo:         expectDemo,
+		pool:         make([]*pooledConn, 0, maxPoolSize),
+	}
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.putPooled(newPooledConn(conn))
+	return c, nil
+}
+
+func (c *Client) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	conns := c.pool
+	c.pool = nil
+	c.mu.Unlock()
+	for _, pc := range conns {
+		pc.close()
+	}
+	return nil
 }
 
 func (c *Client) dial(ctx context.Context) (net.Conn, error) {
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	conn, err := dial(ctx, c.path)
+	conn, err := dialEndpoint(ctx, c.endpoint)
 	if err != nil {
 		if err == ErrSocket {
 			return nil, err
@@ -85,28 +149,58 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 }
 
 func (c *Client) getPooled() *pooledConn {
-	if c.pool == nil || c.closed.Load() {
+	now := time.Now()
+	var stale []*pooledConn
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
 		return nil
 	}
-	select {
-	case pc := <-c.pool:
-		return pc
-	default:
-		return nil
+	var got *pooledConn
+	for n := len(c.pool); n > 0; n = len(c.pool) {
+		pc := c.pool[n-1]
+		c.pool[n-1] = nil
+		c.pool = c.pool[:n-1]
+		if !pc.lastUsed.IsZero() && now.Sub(pc.lastUsed) >= maxIdleAge {
+			stale = append(stale, pc)
+			continue
+		}
+		got = pc
+		break
 	}
+	c.mu.Unlock()
+	for _, pc := range stale {
+		pc.close()
+	}
+	return got
 }
 
 func (c *Client) putPooled(pc *pooledConn) {
-	if c.pool == nil || c.closed.Load() {
-		_ = pc.conn.Close()
+	_ = pc.conn.SetDeadline(time.Time{})
+	pc.lastUsed = time.Now()
+	c.mu.Lock()
+	if c.closed || len(c.pool) >= maxPoolSize {
+		c.mu.Unlock()
+		pc.close()
 		return
 	}
-	_ = pc.conn.SetDeadline(time.Time{})
-	select {
-	case c.pool <- pc:
-	default:
-		_ = pc.conn.Close()
+	c.pool = append(c.pool, pc)
+	c.mu.Unlock()
+}
+
+func (c *Client) ensureHello(ctx context.Context) error {
+	c.mu.Lock()
+	pending := c.pendingHello
+	expectDemo := c.expectDemo
+	c.mu.Unlock()
+	if !pending {
+		return nil
 	}
+	resp, err := c.call(ctx, request{Method: "hello"})
+	if err != nil {
+		return err
+	}
+	return c.finishOneShot(resp, expectDemo)
 }
 
 func (c *Client) roundTrip(ctx context.Context, pc *pooledConn, r request) (response, error) {
@@ -115,10 +209,9 @@ func (c *Client) roundTrip(ctx context.Context, pc *pooledConn, r request) (resp
 	deadline, _ := ctx.Deadline()
 	_ = pc.conn.SetDeadline(deadline)
 	r.Version = version
-	r.Generation = c.generation
 	r.Deadline = deadline.UnixMilli()
 	var out response
-	err := json.NewEncoder(pc.bw).Encode(r)
+	err := pc.enc.Encode(r)
 	if err == nil {
 		err = pc.bw.Flush()
 	}
@@ -133,63 +226,122 @@ func (c *Client) roundTrip(ctx context.Context, pc *pooledConn, r request) (resp
 	return out, err
 }
 
+func (c *Client) finishOneShot(out response, expectDemo bool) error {
+	if len(out.Generation) != 32 {
+		return ErrSocket
+	}
+	if out.Demo != expectDemo {
+		return model.ErrForbidden
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.pendingHello && c.generation != out.Generation {
+		// Concurrent first calls must agree on the same host.
+		return ErrClosed
+	}
+	if c.pendingHello {
+		c.generation = out.Generation
+		c.Writable = out.Write
+		c.Demo = out.Demo
+		c.pendingHello = false
+	}
+	return nil
+}
+
 func (c *Client) call(ctx context.Context, r request) (response, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout+time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return response{}, err
 	}
-	reusable := r.Method != "send"
-	var out response
-	var err error
-
-	if reusable {
-		if pc := c.getPooled(); pc != nil {
-			out, err = c.roundTrip(ctx, pc, r)
-			if err == nil {
-				if out.Code == "closed" {
-					_ = pc.conn.Close()
-					return response{}, ErrClosed
+	oneShot := false
+	var expectDemo bool
+	if r.Method != "hello" {
+		c.mu.Lock()
+		gen := c.generation
+		pending := c.pendingHello
+		expectDemo = c.expectDemo
+		c.mu.Unlock()
+		if pending {
+			switch r.Method {
+			case "status", "chat", "chats", "messages":
+				r.Hello = true
+				r.Demo = &expectDemo
+				oneShot = true
+			default:
+				if err := c.ensureHello(ctx); err != nil {
+					return response{}, err
 				}
-				c.putPooled(pc)
-				if out.Code != "" {
-					return response{}, model.FromCode(out.Code)
-				}
-				return out, nil
+				c.mu.Lock()
+				gen = c.generation
+				c.mu.Unlock()
 			}
-			_ = pc.conn.Close()
+		}
+		r.Generation = gen
+	}
+
+	reusable := r.Method != "send"
+	var pc *pooledConn
+	if reusable {
+		pc = c.getPooled()
+	}
+	var out response
+	if pc != nil {
+		var err error
+		out, err = c.roundTrip(ctx, pc, r)
+		if err != nil {
+			pc.close()
 			if ctx.Err() != nil {
 				return response{}, ctx.Err()
 			}
-			// Stale pooled connection (e.g. idle timeout or server restart);
-			// fall through once to establish a fresh connection.
+			// Retry a stale pooled connection once. Sends always use
+			// their own connection and never enter this path.
+			pc = nil
 		}
 	}
-
-	conn, err := c.dial(ctx)
-	if err != nil {
-		return response{}, err
-	}
-	pc := newPooledConn(conn)
-	out, err = c.roundTrip(ctx, pc, r)
-	if err != nil {
-		_ = pc.conn.Close()
-		if r.Method == "send" {
-			return response{}, model.ErrUnknown
+	if pc == nil {
+		conn, err := c.dial(ctx)
+		if err != nil {
+			return response{}, err
 		}
-		if ctx.Err() != nil {
-			return response{}, ctx.Err()
+		pc = newPooledConn(conn)
+		out, err = c.roundTrip(ctx, pc, r)
+		if err != nil {
+			pc.close()
+			if r.Method == "send" {
+				return response{}, model.ErrUnknown
+			}
+			if ctx.Err() != nil {
+				return response{}, ctx.Err()
+			}
+			return response{}, ErrClosed
 		}
-		return response{}, ErrClosed
 	}
 	if out.Code == "closed" {
-		_ = pc.conn.Close()
+		pc.close()
 		return response{}, ErrClosed
+	}
+	if oneShot && out.Code == "invalid_input" && out.Generation == "" {
+		// Older hosts reject the combined hello before dispatch and
+		// disconnect. Retry this read once with a separate handshake.
+		// Current hosts include a generation even for invalid queries.
+		pc.close()
+		if err := c.ensureHello(ctx); err != nil {
+			return response{}, err
+		}
+		r.Hello, r.Demo = false, nil
+		return c.call(ctx, r)
+	}
+	if oneShot && out.Code != "forbidden" {
+		if ferr := c.finishOneShot(out, expectDemo); ferr != nil {
+			pc.close()
+			return response{}, ferr
+		}
 	}
 	if reusable {
 		c.putPooled(pc)
 	} else {
-		_ = pc.conn.Close()
+		pc.close()
 	}
 	if out.Code != "" {
 		return response{}, model.FromCode(out.Code)
@@ -237,6 +389,12 @@ func (c *Client) Subscribe(ctx context.Context) <-chan struct{} {
 	ch := make(chan struct{}, 1)
 	go func() {
 		defer close(ch)
+		if err := c.ensureHello(ctx); err != nil {
+			return
+		}
+		c.mu.Lock()
+		gen := c.generation
+		c.mu.Unlock()
 		conn, err := c.dial(ctx)
 		if err != nil {
 			return
@@ -244,7 +402,7 @@ func (c *Client) Subscribe(ctx context.Context) <-chan struct{} {
 		defer conn.Close()
 		stop := context.AfterFunc(ctx, func() { conn.Close() })
 		defer stop()
-		if json.NewEncoder(conn).Encode(request{Method: "subscribe", Version: version, Generation: c.generation}) != nil {
+		if json.NewEncoder(conn).Encode(request{Method: "subscribe", Version: version, Generation: gen}) != nil {
 			return
 		}
 		dec := json.NewDecoder(conn)

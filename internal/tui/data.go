@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
@@ -26,8 +27,11 @@ type snapshot struct {
 	fields                       fields
 	generation                   uint64
 	status                       model.Status
+	qrBitmap                     [][]bool
+	hasQRBitmap                  bool
 	chatQueries                  [2]model.ChatQuery
 	query                        model.MessageQuery
+	speculative                  bool
 	chats                        [2]model.Chats
 	page                         model.Messages
 	outsidePage                  *model.Chat
@@ -99,21 +103,88 @@ func (a *app) fetch() {
 	if a.opts.LoginOnly || a.obscured() && a.window == nil {
 		s.fields = connection
 	}
+	lastQR := a.status.QR
+	startGroup := a.group
+	selectLast := a.selectLast
 	a.wg.Go(func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 6*time.Second)
 		defer cancel()
 		s.status, s.statusErr = a.api.Status(ctx)
+		if s.statusErr == nil && !s.status.Linked && s.status.State == "pairing" &&
+			s.status.QR != "" && s.status.QR != lastQR && len(s.status.QR) < 4096 {
+			if q, err := qrcode.New(s.status.QR, qrcode.Low); err == nil {
+				s.qrBitmap = q.Bitmap()
+				s.hasQRBitmap = true
+			}
+		}
 		if s.statusErr == nil && (s.status.Linked || s.status.Demo) && s.status.State != "logged_out" {
+			var wg sync.WaitGroup
+			var chatsErr [2]error
 			if s.fields&contacts != 0 {
 				for i, q := range s.chatQueries {
-					s.chats[i], s.chatsErr = a.api.Chats(ctx, q)
-					if s.chatsErr != nil {
-						break
+					wg.Add(1)
+					go func(idx int, cq model.ChatQuery) {
+						defer wg.Done()
+						s.chats[idx], chatsErr[idx] = a.api.Chats(ctx, cq)
+					}(i, q)
+				}
+			}
+			// Run Messages concurrently with Chats when ChatID is already known.
+			needOutsideCheck := false
+			if s.fields&messages != 0 && s.query.ChatID != "" {
+				if _, ok := a.api.(model.Access); ok && s.fields&contacts != 0 {
+					needOutsideCheck = true
+				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					s.page, s.pageErr = a.api.Messages(ctx, s.query)
+					for _, m := range s.page.Items {
+						if m.ChatID != s.query.ChatID {
+							s.pageErr = errRecipient
+							return
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			if chatsErr[0] != nil {
+				s.chatsErr = chatsErr[0]
+			} else if chatsErr[1] != nil {
+				s.chatsErr = chatsErr[1]
+			}
+			if needOutsideCheck && s.chatsErr == nil {
+				match := func(chat model.Chat) bool { return chat.ID == s.query.ChatID }
+				if !slices.ContainsFunc(s.chats[0].Items, match) && !slices.ContainsFunc(s.chats[1].Items, match) {
+					if access, ok := a.api.(model.Access); ok {
+						chat, err := access.Chat(ctx, s.query.ChatID)
+						if err != nil {
+							s.pageErr = err
+						} else if !match(chat) {
+							s.pageErr = errRecipient
+						} else {
+							chat.Preview = ""
+							s.outsidePage = &chat
+						}
 					}
 				}
 			}
-			if s.fields&messages != 0 && s.query.ChatID != "" {
-				s.readMessages(ctx, a.api)
+			// Eliminate the 2-round-trip startup waterfall: when no chat is selected yet
+			// and contacts just arrived, speculatively fetch the auto-selected chat's messages.
+			if s.fields&messages != 0 && s.fields&contacts != 0 && s.chatsErr == nil && s.query.ChatID == "" {
+				g := startGroup
+				if len(s.chats[g].Items) == 0 {
+					g = 1 - g
+				}
+				if items := s.chats[g].Items; len(items) > 0 {
+					idx := 0
+					if selectLast {
+						idx = len(items) - 1
+					}
+					s.query.ChatID = items[idx].ID
+					s.speculative = true
+					s.readMessages(ctx, a.api)
+				}
 			}
 		}
 		select {
@@ -123,9 +194,9 @@ func (a *app) fetch() {
 	})
 }
 
-func (a *app) apply(s snapshot) {
+func (a *app) apply(s snapshot) bool {
 	if s.generation != a.generation {
-		return
+		return false
 	}
 	if errors.Is(s.statusErr, model.ErrUnlinked) || errors.Is(s.chatsErr, model.ErrUnlinked) || errors.Is(s.pageErr, model.ErrUnlinked) {
 		s.statusErr = nil
@@ -135,7 +206,7 @@ func (a *app) apply(s snapshot) {
 		a.status = model.Status{State: "error", Detail: "No se pudo consultar la sesión. Pulsa Ctrl+L para reintentar."}
 		a.qr, a.loginDone, a.loginTimeout = nil, nil, nil
 		a.revalidating = false
-		return
+		return true
 	}
 	if s.status.State != "pairing" || s.status.Linked {
 		s.status.QR = ""
@@ -143,7 +214,9 @@ func (a *app) apply(s snapshot) {
 	if a.status.QR != s.status.QR || s.status.Linked {
 		a.qr = nil
 		if !s.status.Linked && s.status.QR != "" && len(s.status.QR) < 4096 {
-			if q, err := qrcode.New(s.status.QR, qrcode.Low); err == nil {
+			if s.hasQRBitmap {
+				a.qr = s.qrBitmap
+			} else if q, err := qrcode.New(s.status.QR, qrcode.Low); err == nil {
 				a.qr = q.Bitmap()
 			}
 		}
@@ -166,21 +239,21 @@ func (a *app) apply(s snapshot) {
 				a.loginDone = nil
 			}
 		}
-		return
+		return true
 	}
 	if !a.interactive() {
 		a.chatView, a.help, a.paste = chatView{}, false, nil
 		a.notice, a.expiryAt = "", nil
 		a.revalidating = false
-		return
+		return true
 	}
 	if a.obscured() && a.window == nil {
-		return
+		return false
 	}
 	if a.revalidating {
 		if s.chatsErr != nil || (s.pageErr != nil && !dropConversation(s.pageErr)) {
 			a.notify("No se pudo actualizar. Ctrl+L para reintentar.")
-			return
+			return true
 		}
 		a.revalidating = false
 	}
@@ -192,30 +265,44 @@ func (a *app) apply(s snapshot) {
 		}
 	}
 	if s.fields&messages != 0 && s.query.ChatID != "" && s.query == a.messageQuery() {
+		if s.speculative {
+			// Speculative startup fetch already satisfied the messages request
+			// scheduled by setChats()->choose().
+			a.want &^= messages
+		}
 		if s.pageErr == nil {
 			if s.outsidePage != nil {
 				a.selected = *s.outsidePage
 			}
 			a.history.set(s.page)
+			a.hydrateHistoryPreviews()
 			a.expiryAt = expiration(s.page.Items)
-			return
+			return true
 		}
 		a.notify(queryError(s.pageErr))
 		a.history.loading = false
 		if dropConversation(s.pageErr) {
 			c := &a.chats[a.group]
 			c.items = slices.DeleteFunc(c.items, func(chat model.Chat) bool { return chat.ID == a.selected.ID })
+			a.chatsRev++
 			delete(a.drafts, a.selected.ID)
-			a.history, a.selected, a.focus = timeline{}, model.Chat{}, list
+			a.viewCache = viewCache{}
+			a.previewCache.clear()
+			if a.p.graphics != nil {
+				a.p.graphics.purgeNext = true
+			}
+			a.history, a.selected, a.selectedIdx, a.focus = timeline{}, model.Chat{}, -1, list
 		}
 	}
+	return true
 }
 
 func expiration(items []model.Message) <-chan time.Time {
 	var soonest int64
 	now := time.Now()
+	nowUnix := now.Unix()
 	for _, m := range items {
-		if t := m.ExpiresAt; t > now.Unix() && (soonest == 0 || t < soonest) {
+		if t := m.ExpiresAt; t > nowUnix && (soonest == 0 || t < soonest) {
 			soonest = t
 		}
 	}
@@ -241,12 +328,23 @@ func queryError(err error) string {
 }
 
 func (a *app) setChats(chats [2]model.Chats) {
+	a.chatsRev++
 	for i, page := range chats {
-		items := slices.Clone(page.Items)
-		// The sidebar only needs metadata. Do not retain disappearing
-		// message previews when a different chat is active.
+		items := page.Items
+		// Only clone if any item actually carries a Preview we must scrub
+		// without mutating caller-owned test slices.
+		needScrub := false
 		for j := range items {
-			items[j].Preview = ""
+			if items[j].Preview != "" {
+				needScrub = true
+				break
+			}
+		}
+		if needScrub {
+			items = slices.Clone(items)
+			for j := range items {
+				items[j].Preview = ""
+			}
 		}
 		a.chats[i].items, a.chats[i].next = items, page.Next
 	}
@@ -298,20 +396,22 @@ type markResult struct {
 	err  error
 }
 
-func (a *app) marked(r markResult) {
+func (a *app) marked(r markResult) bool {
 	a.marking = ""
 	if r.chat.ID != a.selected.ID || r.chat.Timestamp != a.selected.Timestamp {
-		return
+		return false
 	}
 	if r.err != nil {
 		a.notify("No se pudo actualizar el contador local de mensajes.")
 		a.markFailed = r.chat.ID
-		return
+		return true
 	}
 	a.selected.Unread = 0
 	if i := a.index(); i >= 0 {
 		a.chats[a.group].items[i].Unread = 0
+		a.chatsRev++
 	}
+	return true
 }
 
 type composition struct {
