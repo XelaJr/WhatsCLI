@@ -10,8 +10,7 @@ import (
 
 type paste struct {
 	strings.Builder
-	focus   focus
-	chatID  string
+	target  pasteTarget
 	discard bool
 }
 
@@ -20,6 +19,10 @@ type paste struct {
 func (a *app) event(ev tcell.Event) bool {
 	switch ev := ev.(type) {
 	case *tcell.EventResize:
+		a.drag = textDrag{}
+		if evWidth, evHeight := ev.Size(); evWidth < 32 || evHeight < 11 {
+			a.cancelPaste()
+		}
 		a.p.probed = false
 		// tcell already invalidates text on resize. Sync also erases
 		// Kitty's image IDs, so just replace their placements here.
@@ -30,8 +33,9 @@ func (a *app) event(ev tcell.Event) bool {
 	case *tcell.EventFocus:
 		wasBlurred := a.blurred
 		a.blurred = !ev.Focused
-		if a.blurred && a.paste != nil {
-			a.paste.discard = true
+		a.drag = textDrag{}
+		if a.blurred {
+			a.cancelPaste()
 		}
 		if !a.blurred && wasBlurred && a.maskOnBlur() {
 			a.reveal()
@@ -41,23 +45,21 @@ func (a *app) event(ev tcell.Event) bool {
 		}
 	case *tcell.EventPaste:
 		if ev.Start() {
-			a.paste = &paste{focus: a.focus, chatID: a.selected.ID, discard: !a.chatActive()}
+			a.drag = textDrag{}
+			a.clip.stopRead()
+			target, ok := a.pasteTarget()
+			a.paste = &paste{target: target, discard: !ok}
 		} else if p := a.paste; p != nil {
 			a.paste = nil
-			if !p.discard && a.chatActive() && a.interactive() && !a.layout.tooSmall && p.focus == a.focus && p.chatID == a.selected.ID {
-				if p.Len() > model.MaxTextBytes {
-					a.notify("El texto pegado supera los 16 KiB. No se ha añadido.")
-					break
-				}
-				if a.focus == list {
-					a.focus = findChat
-				}
-				a.insert(p.String())
+			if !p.discard && p.Len() != 0 {
+				a.acceptPaste(p.target, p.String(), nil)
 			}
 		}
+	case *tcell.EventClipboard:
+		a.terminalPaste(ev)
 	case *tcell.EventKey:
 		if p := a.paste; p != nil {
-			if p.Len() <= model.MaxTextBytes {
+			if !p.discard && p.Len() <= model.MaxTextBytes {
 				switch ev.Key() {
 				case tcell.KeyRune:
 					p.WriteRune(ev.Rune())
@@ -80,6 +82,9 @@ func (a *app) event(ev tcell.Event) bool {
 		return a.key(ev)
 	case *tcell.EventMouse:
 		if a.paste == nil {
+			if ev.Buttons() != tcell.ButtonNone {
+				a.clip.stopRead()
+			}
 			a.mouse(ev)
 		}
 	case *tcell.EventError:
@@ -88,15 +93,48 @@ func (a *app) event(ev tcell.Event) bool {
 	return false
 }
 
+func (a *app) cancelPaste() {
+	a.clip.stopRead()
+	// Keep consuming bracketed data up to its end marker, even if the
+	// original field disappeared. It must not turn into shortcuts.
+	if a.paste != nil {
+		a.paste = &paste{discard: true}
+	}
+}
+
 func (a *app) key(ev *tcell.EventKey) bool {
-	k := ev.Key()
+	if a.drag.kind != noDrag || a.drag.clicks != 0 {
+		a.drag = textDrag{}
+	}
+	k := clipboardKey(ev)
+	if a.clip.target != nil {
+		switch k {
+		case tcell.KeyEnter, tcell.KeyCtrlV:
+			// Don't send the previous draft while a read is outstanding.
+			return false
+		case tcell.KeyEsc:
+			a.clip.stopRead()
+			return false
+		default:
+			a.clip.stopRead()
+		}
+	}
 	if a.blurred && k != tcell.KeyCtrlC {
 		return false
 	}
 	switch k {
 	case tcell.KeyCtrlC:
-		return true
+		if a.chatActive() && a.interactive() && !a.layout.tooSmall && a.hasSelection() {
+			a.copySelection()
+			return false
+		}
+		// Ctrl+Insert, Cmd+C and Ctrl+Shift+C are copy-only shortcuts.
+		return ev.Key() == tcell.KeyCtrlC && ev.Modifiers()&^tcell.ModCtrl == 0
+	case tcell.KeyCtrlV:
+		a.requestPaste()
+		return false
 	case tcell.KeyCtrlP:
+		a.clearSelection()
 		a.hidden = !a.hidden
 		if !a.hidden {
 			a.reveal()
@@ -158,7 +196,20 @@ func (a *app) key(ev *tcell.EventKey) bool {
 	if a.layout.tooSmall {
 		return false
 	}
+	if k == tcell.KeyEsc && a.clearSelection() {
+		return false
+	}
 	switch k {
+	case tcell.KeyCtrlK, tcell.KeyCtrlF, tcell.KeyCtrlG, tcell.KeyCtrlR, tcell.KeyTab, tcell.KeyBacktab:
+		a.clearSelection()
+	default:
+		a.history.selection = textRange{}
+	}
+	switch k {
+	case tcell.KeyCtrlA:
+		if e := a.focusedEditor(); e != nil {
+			e.selectRange(0, len(e.value))
+		}
 	case tcell.KeyF4:
 		if a.display.ShowMedia && a.layout.mainWidth > 0 {
 			a.enlarge()
@@ -175,9 +226,7 @@ func (a *app) key(ev *tcell.EventKey) bool {
 	case tcell.KeyCtrlG:
 		a.switchGroup()
 	case tcell.KeyCtrlR:
-		if !a.opts.ReadOnly {
-			a.reply(-1)
-		}
+		a.reply(-1)
 	case tcell.KeyCtrlY:
 		if a.focus == composer && !a.opts.ReadOnly {
 			a.draft().recover()
@@ -204,6 +253,7 @@ func (a *app) key(ev *tcell.EventKey) bool {
 	case tcell.KeyEnter:
 		switch a.focus {
 		case list, findChat:
+			a.clearSelection()
 			a.open()
 		case composer:
 			if ev.Modifiers()&(tcell.ModShift|tcell.ModAlt) != 0 {
@@ -215,7 +265,9 @@ func (a *app) key(ev *tcell.EventKey) bool {
 			a.searchAt = nil
 			a.want |= messages
 		case selectReply:
-			a.confirmReply()
+			if !a.opts.ReadOnly {
+				a.confirmReply()
+			}
 		}
 	case tcell.KeyUp, tcell.KeyDown:
 		step := 1
@@ -235,11 +287,12 @@ func (a *app) key(ev *tcell.EventKey) bool {
 				a.scroll(-step)
 			} else {
 				lines, x, y := a.cachedComposerLayout(d, a.layout.inputWidth)
-				d.verticalWith(step, lines, x, y)
+				d.verticalWith(step, lines, x, y, ev.Modifiers()&tcell.ModShift != 0)
 			}
 		}
 	default:
-		if k == tcell.KeyEnd && ev.Modifiers()&tcell.ModCtrl != 0 {
+		if k == tcell.KeyEnd && ev.Modifiers()&(tcell.ModCtrl|tcell.ModShift) == tcell.ModCtrl {
+			a.clearSelection()
 			a.newest()
 			if a.focus == findText || a.focus == selectReply {
 				a.focus = composer
@@ -365,6 +418,7 @@ func (a *app) insert(text string) {
 	if text == "" {
 		return
 	}
+	before := e.value
 	if !e.insert(text, limit) {
 		if a.focus == composer {
 			a.notify("El mensaje supera los 16 KiB. No se ha añadido el texto.")
@@ -373,15 +427,15 @@ func (a *app) insert(text string) {
 		}
 		return
 	}
-	a.edited()
+	// Replacing a selection with identical text just moves the caret.
+	// Keep any retry key for the unchanged message.
+	if e.value != before {
+		a.edited()
+	}
 }
 
 func (a *app) editKey(ev *tcell.EventKey) {
-	e, _ := a.editor()
-	if e == nil {
-		return
-	}
-	before := e.value
+	// insert resolves the editor and its byte limit itself.
 	switch ev.Key() {
 	case tcell.KeyRune:
 		a.insert(string(ev.Rune()))
@@ -391,22 +445,33 @@ func (a *app) editKey(ev *tcell.EventKey) {
 			a.insert("\n")
 		}
 		return
-	case tcell.KeyBackspace, tcell.KeyBackspace2:
-		e.erase(e.before(e.pos), e.pos)
-	case tcell.KeyDelete:
-		e.erase(e.pos, e.after(e.pos))
-	case tcell.KeyLeft:
-		e.pos = e.before(e.pos)
-	case tcell.KeyRight:
-		e.pos = e.after(e.pos)
-	case tcell.KeyHome, tcell.KeyCtrlA:
-		e.pos = 0
+	}
+	e, _ := a.editor()
+	if e == nil {
+		return
+	}
+	before := e.value
+	shift := ev.Modifiers()&tcell.ModShift != 0
+	switch ev.Key() {
+	case tcell.KeyBackspace, tcell.KeyBackspace2, tcell.KeyDelete, tcell.KeyCtrlW:
+		switch {
+		case e.selecting:
+			e.erase(e.bounds())
+		case ev.Key() == tcell.KeyDelete:
+			e.erase(e.pos, e.after(e.pos))
+		case ev.Key() == tcell.KeyCtrlW:
+			e.eraseWord()
+		default:
+			e.erase(e.before(e.pos), e.pos)
+		}
+	case tcell.KeyLeft, tcell.KeyRight:
+		e.horizontal(ev.Key() == tcell.KeyRight, shift, ev.Modifiers()&tcell.ModCtrl != 0)
+	case tcell.KeyHome:
+		e.moveTo(0, shift)
 	case tcell.KeyEnd, tcell.KeyCtrlE:
-		e.pos = len(e.value)
+		e.moveTo(len(e.value), shift)
 	case tcell.KeyCtrlU:
 		*e = editor{}
-	case tcell.KeyCtrlW:
-		e.eraseWord()
 	}
 	if before != e.value {
 		a.edited()
@@ -419,6 +484,16 @@ func (a *app) mouse(ev *tcell.EventMouse) {
 	}
 	x, y := ev.Position()
 	b := ev.Buttons()
+	if b == tcell.ButtonNone || b == tcell.Button1 && a.drag.kind != noDrag {
+		a.continueDrag(x, y, b == tcell.ButtonNone)
+		return
+	}
+	if b&tcell.Button1 != 0 {
+		a.clearSelection()
+		a.drag.press(image.Pt(x, y), ev.When())
+	} else {
+		a.drag = textDrag{}
+	}
 	if a.history.zoom != "" {
 		d := &a.history.detail
 		switch {
@@ -442,14 +517,17 @@ func (a *app) mouse(ev *tcell.EventMouse) {
 	if x < a.layout.sidebar {
 		switch {
 		case b&tcell.WheelUp != 0:
+			a.clearSelection()
 			a.focus = list
 			a.move(-1)
 		case b&tcell.WheelDown != 0:
+			a.clearSelection()
 			a.focus = list
 			a.move(1)
 		case b&tcell.Button1 != 0:
 			if y == 2 {
 				a.focus = findChat
+				a.beginFieldDrag(x, y)
 				return
 			}
 			for i, section := range a.layout.sections {
@@ -471,8 +549,18 @@ func (a *app) mouse(ev *tcell.EventMouse) {
 		if y == 0 && a.layout.sidebar == 0 {
 			a.focus = list
 		} else if y >= a.layout.inputY && y < a.p.height-2 {
-			a.open()
-		} else if a.display.ShowMedia {
+			if a.focus != findText {
+				a.open()
+			}
+			a.beginFieldDrag(x, y)
+		} else if y >= 2 && y < a.layout.bodyRows+2 {
+			if cell, ok := a.historyCell(x, y); ok {
+				a.drag.kind, a.drag.cell, a.drag.rev = dragHistory, cell, a.history.rev
+				return
+			}
+			if !a.display.ShowMedia {
+				return
+			}
 			for _, area := range a.history.shown {
 				if image.Pt(x, y).In(area.Rectangle) {
 					a.history.zoomTo(area.id)

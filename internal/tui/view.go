@@ -24,9 +24,10 @@ var (
 
 	footerListHints      = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Abrir"), makeHint("/ Buscar")}
 	footerFindChatHints  = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Abrir"), makeHint("Esc Limpiar")}
-	footerReplyHints     = []hintSpec{makeHint("↑↓ Elegir"), makeHint("Intro Responder"), makeHint("Esc Cancelar")}
+	footerCopyHints      = []hintSpec{makeHint("^C Copiar"), makeHint("Esc Quitar"), makeHint("^P Ocultar"), makeHint("F1 Ayuda")}
+	footerReplyHints     = []hintSpec{makeHint("^C Copiar"), makeHint("Esc Cancelar"), makeHint("↑↓ Elegir"), makeHint("Intro Responder"), makeHint("^P Ocultar"), makeHint("F1 Ayuda")}
 	footerReadOnlyHints  = []hintSpec{makeHint("↑↓ Desplazar"), makeHint("Esc Volver")}
-	footerComposerHints  = []hintSpec{makeHint("Intro Enviar"), makeHint("Esc Volver"), makeHint("^R Responder")}
+	footerComposerHints  = []hintSpec{makeHint("Intro Enviar"), makeHint("^V Pegar"), makeHint("Esc Volver"), makeHint("^R Responder")}
 	footerCommonHints    = []hintSpec{makeHint("^P Ocultar"), makeHint("F1 Ayuda"), makeHint("^C Salir")}
 	footerPhotosHint     = []hintSpec{makeHint("F2 Fotos")}
 	footerTailLongHints  = []hintSpec{makeHint("F3 Privacidad"), makeHint("^F Mensajes"), makeHint("^G Chats/grupos")}
@@ -45,11 +46,8 @@ func (a *app) cachedDayBounds(now time.Time) (int64, int64, int64) {
 
 func (a *app) cachedComposerLayout(d *draft, width int) ([]line, int, int) {
 	if width == a.composerWidth && d.value == a.composerText && a.composerLines != nil {
-		y := 0
-		for y+1 < len(a.composerLines) && a.composerLines[y+1].start <= d.pos {
-			y++
-		}
-		return a.composerLines, cells(d.value[a.composerLines[y].start:d.pos]), y
+		x, y := d.caret(a.composerLines)
+		return a.composerLines, x, y
 	}
 	lines, col, row := d.layoutInto(a.composerLines, width)
 	a.composerLines = lines
@@ -62,7 +60,7 @@ func (a *app) tryFastComposerDraw(now time.Time) bool {
 	st := &a.composerState
 	if !st.valid || a.sync || a.hidden || a.blurred || a.help || a.revalidating ||
 		a.window != nil || a.status.State == "loading" || !a.interactive() || a.opts.ReadOnly ||
-		a.focus != composer || a.history.zoom != "" || a.previews.busy ||
+		a.focus != composer || a.history.zoom != "" || a.history.selection.active() || a.clip.target != nil || a.previews.busy ||
 		a.recovery.done != nil || a.recovery.after != nil {
 		return false
 	}
@@ -105,7 +103,7 @@ func (a *app) tryFastComposerDraw(now time.Time) bool {
 	}
 	if d.replyTo != st.replyTo || d.replyAt != st.replyAt || d.replyExpiry != st.replyExpiry ||
 		d.pending != st.dPending || d.issue != st.dIssue || len(d.unsent) != st.dUnsentLen ||
-		(d.value != "") != st.dHadValue {
+		(d.value != "") != st.dHadValue || d.selecting != st.dSelecting {
 		return false
 	}
 	if d.replyTo != "" && d.replyExpiry > 0 && d.replyExpiry <= nowUnix {
@@ -125,22 +123,8 @@ func (a *app) tryFastComposerDraw(now time.Time) bool {
 	}
 	l := a.layout
 	x := l.mainX + 1
-	width := l.mainWidth - 2
 	p.beginRows(x, y0, y1)
-	p.cursorX, p.cursorY = x+2+col, y0+row-max(0, row-count+1)
-	p.putRune(x, y0, '›', p.accent)
-	if d.value == "" {
-		hint := "Escribe un mensaje…"
-		if a.selected.ID == "" {
-			hint = "Selecciona un chat"
-		}
-		p.put(x+2, y0, l.inputWidth, hint, p.muted)
-	} else {
-		start := max(0, row-count+1)
-		for i, ln := range lines[start : start+count] {
-			p.put(x+2, y0+i, width-2, ln.text, p.text)
-		}
-	}
+	a.drawDraft(d, lines, count, col, row)
 	if len(p.clusters) > 0 {
 		// Composer just introduced a grapheme cluster; fall back to full draw so
 		// cluster indices remain globally consistent.
@@ -218,7 +202,7 @@ func (a *app) draw() {
 func (a *app) snapshotComposerFastState() {
 	if a.hidden || a.blurred || a.help || a.revalidating || a.window != nil || a.status.State == "loading" ||
 		!a.interactive() || a.opts.ReadOnly || a.focus != composer || a.history.zoom != "" ||
-		a.layout.tooSmall || a.layout.mainWidth <= 0 || a.previews.busy ||
+		a.layout.tooSmall || a.layout.mainWidth <= 0 || a.history.selection.active() || a.clip.target != nil || a.previews.busy ||
 		a.recovery.done != nil || a.recovery.after != nil {
 		return
 	}
@@ -267,6 +251,7 @@ func (a *app) snapshotComposerFastState() {
 		dIssue:         d.issue,
 		dUnsentLen:     len(d.unsent),
 		dHadValue:      d.value != "",
+		dSelecting:     d.selecting,
 		inputY:         a.layout.inputY,
 		inputRows:      count,
 		inputWidth:     a.layout.inputWidth,
@@ -308,6 +293,9 @@ func (a *app) drawClient(now time.Time) {
 		a.drawComposer(now)
 		a.drawHistory(now, todayStart, todayEnd, yestStart)
 		a.scrollHint(l.mainX, 2+l.bodyRows, l.mainWidth, p.accent)
+	} else {
+		// In the compact sidebar a previous history selection is invisible.
+		a.history.selection = textRange{}
 	}
 	a.drawFooter()
 }
@@ -338,7 +326,7 @@ func (a *app) drawSidebar(todayStart, todayEnd, yestStart int64) {
 	p.put(width-stateW-1, 0, stateW, state, style)
 	if a.focus == findChat {
 		p.putRune(1, 2, '/', p.accent)
-		p.input(3, 2, width-4, a.search)
+		p.input(3, 2, width-4, &a.search)
 	} else if a.search.value != "" {
 		p.put(1, 2, 2, "/ ", p.name)
 		p.putElided(3, 2, width-4, a.search.value, p.name)
@@ -537,10 +525,11 @@ func (a *app) drawComposer(now time.Time) {
 	}
 	lines, col, row := a.cachedComposerLayout(d, l.inputWidth)
 	count := min(len(lines), 4, max(1, p.height-9))
-	start := max(0, row-count+1)
 	info := ""
 	infoStyle := p.warning
 	switch {
+	case a.focus == selectReply && a.opts.ReadOnly:
+		info, infoStyle = "Elige con ↑↓ y copia con Ctrl+C", p.accent
 	case a.focus == selectReply:
 		info, infoStyle = "Elige un mensaje con ↑↓ y confirma con Intro", p.accent
 	case a.focus == findText:
@@ -573,17 +562,28 @@ func (a *app) drawComposer(now time.Time) {
 	y := l.inputY
 	if a.focus == findText {
 		p.put(x, y, 2, "/ ", p.accent)
-		p.input(x+2, y, l.inputWidth, a.history.search)
+		p.input(x+2, y, l.inputWidth, &a.history.search)
 		return
 	}
 	if a.opts.ReadOnly {
 		p.putElided(x, y, width, "Solo lectura · Ctrl+F busca mensajes", p.muted)
 		return
 	}
+	a.drawDraft(d, lines, count, col, row)
+}
+
+func (a *app) drawDraft(d *draft, lines []line, count, col, row int) {
+	p, l := a.p, a.layout
+	x, y := l.mainX+1, l.inputY
+	// Keep the viewport still while selecting within the visible rows.
+	start := min(row, len(lines)-count, max(a.composerStart, row-count+1))
+	a.composerStart = start
 	promptStyle := p.muted
+	var lo, hi int
 	if a.focus == composer {
 		promptStyle = p.accent
 		p.cursorX, p.cursorY = x+2+col, y+row-start
+		lo, hi = d.bounds()
 	}
 	p.putRune(x, y, '›', promptStyle)
 	if d.value == "" {
@@ -596,8 +596,14 @@ func (a *app) drawComposer(now time.Time) {
 		p.put(x+2, y, l.inputWidth, hint, p.muted)
 		return
 	}
-	for i, l := range lines[start : start+count] {
-		p.put(x+2, y+i, width-2, l.text, p.text)
+	for i, ln := range lines[start : start+count] {
+		if lo == hi {
+			p.put(x+2, y+i, l.inputWidth+1, ln.text, p.text)
+			continue
+		}
+		next := start + i + 1
+		gap := next < len(lines) && lines[next].start > ln.start+len(ln.text)
+		p.putLine(x+2, y+i, l.inputWidth+1, ln, p.text, lo, hi, gap)
 	}
 }
 
@@ -624,12 +630,27 @@ func (a *app) replyBanner(d *draft, now int64) (string, styleID) {
 func (a *app) drawFooter() {
 	p := a.p
 	y := p.height - 1
+	if a.clip.target != nil {
+		p.putElided(1, y, p.width-2, "Pegando… · Esc Cancelar", p.accent)
+		return
+	}
 	if a.notice != "" {
 		p.putElided(1, y, p.width-2, a.notice, a.noticeStyle)
 		return
 	}
 	if a.status.State == "error" && a.status.Detail != "" {
 		p.putElided(1, y, p.width-2, plain(a.status.Detail, false), p.warning)
+		return
+	}
+	if a.hasSelection() {
+		hints := footerCopyHints
+		if a.focus == selectReply && !a.history.selection.active() {
+			hints = footerReplyHints
+			if a.opts.ReadOnly {
+				hints = hints[:3]
+			}
+		}
+		p.hintSpecsFrom(1, y, hints)
 		return
 	}
 	// Leave room for privacy and help even when the contextual shortcuts
@@ -640,14 +661,12 @@ func (a *app) drawFooter() {
 		actions = footerListHints
 	case a.focus == findChat:
 		actions = footerFindChatHints
-	case a.focus == selectReply:
-		actions = footerReplyHints
 	case a.focus == findText || a.opts.ReadOnly:
 		actions = footerReadOnlyHints
 	default:
 		actions = footerComposerHints
 	}
-	if p.width < 80 {
+	if p.width < 100 {
 		// Two-column gaps on compact screens. Keep the three common
 		// shortcuts reachable even in the narrowest conversation.
 		room := p.width - 1 - len("^P Ocultar  F1 Ayuda  ^C Salir")
@@ -738,12 +757,25 @@ func (a *app) drawHelp() {
 	add("Intro o Tab", "Abrir el chat")
 	add("/ o Ctrl+K", "Buscar un chat por nombre o identificador")
 	add("Ctrl+F", "Buscar palabras en la conversación")
+	if !a.opts.ReadOnly {
+		add("Intro", "Enviar al destinatario visible")
+		add("Ctrl+J", "Insertar un salto de línea")
+	}
+	add("Ctrl+V", "Pegar en el campo activo sin enviar")
+	add("Ctrl+A", "Seleccionar todo el texto del campo")
+	add("Mayús+flechas", "Seleccionar texto · También con Mayús+Inicio o Fin")
+	add("Arrastrar", "Seleccionar texto del campo o del historial")
+	add("Doble clic", "Seleccionar una palabra · Triple clic para todo el mensaje o campo")
+	add("Ctrl+C", "Copiar la selección · Esc la quita")
+	if a.opts.ReadOnly {
+		add("Ctrl+R", "Elegir con ↑↓ un mensaje para copiar con Ctrl+C")
+	} else {
+		add("Ctrl+R", "Elegir con ↑↓ · Ctrl+C copia e Intro responde")
+	}
+	add("", "También puedes usar Ctrl+Ins para copiar y Mayús+Ins para pegar.")
 	add("RePág AvPág", "Desplazar el historial y cambiar de página")
 	add("Ctrl+Fin", "Volver al mensaje más reciente")
 	if !a.opts.ReadOnly {
-		add("Ctrl+R", "Elegir un mensaje con ↑↓ para responder")
-		add("Intro", "Enviar al destinatario visible")
-		add("Ctrl+J", "Insertar un salto de línea")
 		add("Ctrl+W / U", "Borrar una palabra o vaciar el campo")
 		add("Ctrl+Y", "Recuperar un borrador de un envío fallido")
 	}
@@ -751,10 +783,10 @@ func (a *app) drawHelp() {
 	add("Ctrl+P", "Ocultar o mostrar la pantalla")
 	add("Ctrl+L", "Actualizar y reintentar las imágenes visibles")
 	if a.opts.ReadOnly {
-		add("Ctrl+C", "Salir")
+		add("Ctrl+C", "Salir si no hay selección")
 		add("", "Solo lectura. Se conservan los contadores de mensajes.")
 	} else {
-		add("Ctrl+C", "Salir y descartar los borradores locales")
+		add("Ctrl+C", "Sin selección, salir y descartar los borradores")
 		add("", "")
 		add("", "✓ Enviado   ✓✓ Entregado   ✓✓ en verde leído   ? Sin confirmar")
 		add("", "Al abrir un chat solo se actualiza el contador local.")

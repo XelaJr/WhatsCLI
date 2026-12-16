@@ -23,6 +23,7 @@ const (
 	styleWarning
 	styleSelected
 	styleActive
+	styleHighlight
 	styleQR
 	styleCount
 	styleImage // packed RGB pair, outside the fixed palette
@@ -58,6 +59,7 @@ func colors(s tcell.Screen) palette {
 		p.styles[styleWarning] = base.Underline(true)
 		p.styles[styleSelected] = base.Reverse(true)
 		p.styles[styleActive] = base.Reverse(true).Bold(true)
+		p.styles[styleHighlight] = base.Reverse(true)
 		return p
 	}
 	// Both foreground and background are explicit, including in light terminals.
@@ -75,6 +77,7 @@ func colors(s tcell.Screen) palette {
 	p.styles[styleWarning] = fg(0xffc478)
 	p.styles[styleSelected] = text.Background(tcell.NewHexColor(0x253444)).Bold(true)
 	p.styles[styleActive] = fg(0xb4f4df).Background(tcell.NewHexColor(0x1d403d)).Bold(true)
+	p.styles[styleHighlight] = fg(0x10232b).Background(tcell.NewHexColor(0x91e5cf))
 	return p
 }
 
@@ -625,10 +628,30 @@ func (p *painter) fill(x, y, width int, r rune, style styleID) {
 
 func (p *painter) rule(x, y, width int) { p.fill(x, y, width, '─', p.line) }
 
-func (p *painter) input(x, y, width int, e editor) {
-	s, caret := e.window(width)
-	p.put(x, y, width, s, p.bold)
+func (p *painter) input(x, y, width int, e *editor) {
+	l, caret := e.visible(width)
+	lo, hi := e.bounds()
+	p.putLine(x, y, width, l, p.bold, lo, hi, false)
 	p.cursorX, p.cursorY = x+caret, y
+}
+
+// Only split a painted row where the selection intersects it. A selected
+// newline (or a space consumed by wrapping) gets a cell of its own.
+func (p *painter) putLine(x, y, width int, l line, style styleID, lo, hi int, gap bool) int {
+	end := l.start + len(l.text)
+	if lo >= hi || hi <= l.start || lo > end {
+		return p.put(x, y, width, l.text, style)
+	}
+	left, right := max(0, lo-l.start), min(len(l.text), hi-l.start)
+	limit := x + width
+	x = p.put(x, y, width, l.text[:left], style)
+	x = p.put(x, y, limit-x, l.text[left:right], styleHighlight)
+	x = p.put(x, y, limit-x, l.text[right:], style)
+	if gap && hi > end && x < limit {
+		p.putRune(x, y, ' ', styleHighlight)
+		x++
+	}
+	return x
 }
 
 type hintSpec struct {

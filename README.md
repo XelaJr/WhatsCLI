@@ -59,7 +59,7 @@ Abre el chat de Clara y pulsa **F2** para ver la foto y el sticker de ejemplo. *
 
 Para utilizar tu cuenta, abre `whatscli` en una terminal interactiva. En el móvil, entra en **WhatsApp → Dispositivos vinculados → Vincular un dispositivo** y escanea el QR. No lo compartas. Si no cabe, reduce el zoom o amplía la ventana hasta el tamaño que indica la aplicación.
 
-Deja abierta la sesión durante la primera sincronización. WhatsApp decide cuánto historial entrega. Puedes salir con **Ctrl+C** y volver con `whatscli`. El cliente recuperará la sesión mientras siga vinculada y puedas desbloquear el perfil. Si WhatsApp la revoca, tendrás que volver a escanear el QR.
+Deja abierta la sesión durante la primera sincronización. WhatsApp decide cuánto historial entrega. Puedes salir con **Ctrl+C** cuando no haya texto seleccionado y volver con `whatscli`. El cliente recuperará la sesión mientras siga vinculada y puedas desbloquear el perfil. Si WhatsApp la revoca, tendrás que volver a escanear el QR.
 
 **Cada equipo se vincula por separado**. Para usar la misma cuenta en Linux y en Windows, escanea el QR una vez en cada equipo. Evita copiar la base o sincronizar la carpeta del perfil entre ordenadores.
 
@@ -120,7 +120,13 @@ La instalación deja el ejecutable en `~/.local/bin/whatscli`. Si esa carpeta no
 | Ctrl+F | Buscar mensajes dentro del chat |
 | Re Pág, Av Pág o rueda | Recorrer el historial |
 | Ctrl+Fin | Volver a los últimos mensajes |
-| Ctrl+R | Elegir con ↑ ↓ el mensaje al que responder |
+| Ctrl+R | Elegir un mensaje con ↑ ↓. Ctrl+C lo copia e Intro prepara una respuesta |
+| Ctrl+V o Mayús+Ins | Pegar en el campo activo |
+| Mayús+flechas o Mayús+Inicio/Fin | Seleccionar texto en el campo activo |
+| Ctrl+Mayús+← o → | Ampliar la selección por palabras |
+| Ctrl+A | Seleccionar todo el campo. Inicio mueve el cursor al principio |
+| Arrastrar con el ratón | Seleccionar texto del campo o de uno o varios mensajes |
+| Ctrl+C o Ctrl+Ins | Copiar la selección. Esc la quita |
 | Ctrl+J | Insertar un salto de línea |
 | Intro mientras escribes | Enviar al destinatario visible |
 | Ctrl+P | Ocultar o volver a mostrar el contenido |
@@ -131,9 +137,19 @@ La instalación deja el ejecutable en `~/.local/bin/whatscli`. Si esa carpeta no
 | Clic en una foto o sticker | Abrir directamente esa imagen |
 | 1 / 0 en el visor | Ver al 100 % o ajustar a la ventana. Al 100 %, usa las flechas para moverte por la imagen |
 | V en Sixel o iTerm2 | Abrir la imagen ampliada en una ventana de WhatsCLI si hay escritorio local |
-| Ctrl+C | Cerrar y descartar los borradores |
+| Ctrl+C sin selección | Cerrar y descartar los borradores |
 
 Al abrir un chat se actualiza el contador local. Las consultas JSON y MCP no lo modifican. Usa `NO_COLOR=1 whatscli` si prefieres los colores de tu terminal.
+
+### Copiar y pegar
+
+Abre un chat y pulsa **Ctrl+V**. El texto se inserta en el cursor o sustituye la selección. Puedes revisar las líneas y editar el borrador antes de enviarlo con **Intro**. Si al pegar se superan los 16 KiB, el borrador queda intacto. En las búsquedas se admiten hasta 256 bytes y los saltos de línea se convierten en espacios.
+
+Haz **doble clic** para seleccionar una palabra o **triple clic** para seleccionar el campo o el mensaje entero. Al arrastrar más allá del borde puedes recorrer el borrador o la página actual del historial. **Ctrl+C** copia el texto con sus saltos de línea originales, sin añadir la hora, el remitente ni los cortes por el ancho de la pantalla. También puedes usar **Ctrl+R**, **↑ ↓** y **Ctrl+C** para copiar un mensaje sin ratón, incluso en modo de solo lectura.
+
+En Windows y macOS se usa el portapapeles del sistema. En Linux, WhatsCLI admite `wl-clipboard` en Wayland y `xclip`, `xsel` o acceso directo en X11. En WSL también puede usar PowerShell. En SSH o Mosh, o si no se puede acceder al escritorio, WhatsCLI solicita el portapapeles a la terminal mediante OSC 52.
+
+Algunas terminales reservan los atajos o bloquean la lectura del portapapeles. Si **Ctrl+V** no llega a WhatsCLI o la terminal rechaza la petición, usa su acción **Pegar**, normalmente **Ctrl+Mayús+V** o **⌘V**. Para pegar varias líneas de forma segura, la terminal debe marcarlas como un bloque de pegado (`bracketed paste`). Si la terminal bloquea la copia, usa su selección nativa, normalmente manteniendo **Mayús** al arrastrar.
 
 ### Fotos y privacidad
 

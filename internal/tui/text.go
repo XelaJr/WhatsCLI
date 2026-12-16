@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -386,26 +387,67 @@ func walkLines(text string, width int, yield func(line)) {
 // Editor positions are byte indices at grapheme boundaries, never rune counts
 // or terminal columns. This lets Backspace remove a whole emoji, for example.
 type editor struct {
-	value string
-	pos   int
+	value     string
+	pos       int
+	anchor    int
+	left      int // first visible byte in a horizontally scrolling search field
+	selecting bool
+}
+
+// bounds returns a half-open range, or the insertion point twice when the
+// selection is empty. The caret can be at either end of the range.
+func (e editor) bounds() (int, int) {
+	if !e.selecting {
+		return e.pos, e.pos
+	}
+	return min(e.anchor, e.pos), max(e.anchor, e.pos)
+}
+
+func (e *editor) selectRange(anchor, pos int) {
+	e.anchor, e.pos, e.selecting = anchor, pos, anchor != pos
+}
+
+func (e *editor) moveTo(pos int, extend bool) {
+	if !extend {
+		e.pos, e.selecting = pos, false
+		return
+	}
+	if !e.selecting {
+		e.anchor = e.pos
+	}
+	e.selectRange(e.anchor, pos)
 }
 
 func (e *editor) insert(s string, limit int) bool {
-	if len(s) > limit-len(e.value) {
+	start, end := e.bounds()
+	if len(s) > limit-len(e.value)+(end-start) {
 		return false
 	}
-	e.value = e.value[:e.pos] + s + e.value[e.pos:]
-	e.pos += len(s)
-	// Inserting a joiner or a flag in the middle can merge the clusters
-	// on either side of the cursor.
+	e.replace(start, end, s)
+	return true
+}
+
+func (e *editor) replace(start, end int, s string) {
+	e.pos, e.selecting, e.left = start+len(s), false, 0
+	// Typing and backspacing at the end never need a suffix or a
+	// grapheme-boundary scan. This also covers replacing the whole field.
+	if end == len(e.value) {
+		if s == "" && start > 0 {
+			e.value = e.value[:start]
+		} else {
+			e.value = e.value[:start] + s
+		}
+		return
+	}
+	e.value = e.value[:start] + s + e.value[end:]
+	// Either insertion or deletion can join two adjacent clusters.
 	if e.pos > 0 && e.pos < len(e.value) {
 		if e.value[e.pos-1] < utf8.RuneSelf && e.value[e.pos] < utf8.RuneSelf &&
 			e.value[e.pos-1] != '\r' {
-			return true
+			return
 		}
 		e.pos = e.after(e.before(e.pos))
 	}
-	return true
 }
 
 func (e editor) before(pos int) int {
@@ -463,8 +505,7 @@ func (e editor) after(pos int) int {
 }
 
 func (e *editor) erase(start, end int) {
-	e.value = e.value[:start] + e.value[end:]
-	e.pos = start
+	e.replace(start, end, "")
 }
 
 func (e *editor) eraseWord() {
@@ -480,31 +521,75 @@ func (e *editor) eraseWord() {
 }
 
 func (e editor) layout(width int) (lines []line, x, y int) {
-	lines = wrap(e.value, width)
-	for y+1 < len(lines) && lines[y+1].start <= e.pos {
-		y++
-	}
-	x = cells(e.value[lines[y].start:e.pos])
-	return
+	return e.layoutInto(nil, width)
 }
 
 func (e editor) layoutInto(dst []line, width int) (lines []line, x, y int) {
 	lines = wrapInto(dst, e.value, width)
-	for y+1 < len(lines) && lines[y+1].start <= e.pos {
-		y++
+	if len(lines) < len(dst) {
+		clear(dst[len(lines):])
 	}
-	x = cells(e.value[lines[y].start:e.pos])
+	x, y = e.caret(lines)
 	return
 }
 
-func (e *editor) vertical(direction, width int) {
-	lines, x, y := e.layout(width)
-	e.verticalWith(direction, lines, x, y)
+func (e editor) caret(lines []line) (x, y int) {
+	y = len(lines) - 1
+	if y > 0 && e.pos < lines[y].start {
+		y = sort.Search(len(lines), func(i int) bool { return lines[i].start > e.pos }) - 1
+	}
+	return cells(e.value[lines[y].start:e.pos]), y
 }
 
-func (e *editor) verticalWith(direction int, lines []line, x, y int) {
+func (e *editor) horizontal(right, extend, word bool) {
+	if !extend && e.selecting {
+		lo, hi := e.bounds()
+		if right {
+			lo = hi
+		}
+		e.moveTo(lo, false)
+		return
+	}
+	var next int
+	switch {
+	case word && right:
+		_, rest, state := uniseg.FirstWordInString(e.value[e.pos:], -1)
+		for rest != "" {
+			w, tail, st := uniseg.FirstWordInString(rest, state)
+			if strings.TrimSpace(w) != "" {
+				break
+			}
+			rest, state = tail, st
+		}
+		next = len(e.value) - len(rest)
+	case word:
+		for rest, state := e.value[:e.pos], -1; rest != ""; {
+			w, tail, st := uniseg.FirstWordInString(rest, state)
+			if strings.TrimSpace(w) != "" {
+				next = e.pos - len(rest)
+			}
+			rest, state = tail, st
+		}
+	case right:
+		next = e.after(e.pos)
+	default:
+		next = e.before(e.pos)
+	}
+	e.moveTo(next, extend)
+}
+
+func (e *editor) verticalWith(direction int, lines []line, x, y int, extend bool) {
 	next := y + direction
 	if next < 0 || next >= len(lines) {
+		if extend {
+			if next < 0 {
+				e.moveTo(0, true)
+			} else {
+				e.moveTo(len(e.value), true)
+			}
+		} else {
+			e.selecting = false
+		}
 		return
 	}
 	target := lines[next]
@@ -513,13 +598,23 @@ func (e *editor) verticalWith(direction int, lines []line, x, y int) {
 	if next+1 < len(lines) && end == lines[next+1].start && end > target.start {
 		end = e.before(end)
 	}
-	e.pos = end
+	e.moveTo(end, extend)
 }
 
 // window shows the part of a single-line editor that includes the caret.
 func (e editor) window(width int) (string, int) {
-	x := cells(e.value[:e.pos])
-	start := 0
+	l, x := e.visible(width)
+	return l.text, x
+}
+
+func (e *editor) visible(width int) (line, int) {
+	// Clicking or dragging inside a scrolled field must not shift the
+	// text underneath the pointer while the caret is still in view.
+	start := min(e.left, e.pos)
+	if start > 0 && cells(e.value) < width {
+		start = 0
+	}
+	x := cells(e.value[start:e.pos])
 	state := -1
 	for x >= width && start < e.pos {
 		g, _, w, next := uniseg.FirstGraphemeClusterInString(e.value[start:], state)
@@ -527,5 +622,6 @@ func (e editor) window(width int) (string, int) {
 		x -= w
 		state = next
 	}
-	return fit(e.value[start:], width), x
+	e.left = start
+	return line{fit(e.value[start:], width), start}, x
 }

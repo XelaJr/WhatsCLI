@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/XelaJr/WhatsCLI/internal/clipboard"
 	"github.com/XelaJr/WhatsCLI/internal/model"
 	"github.com/gdamore/tcell/v2"
 )
@@ -19,8 +20,8 @@ type Options struct {
 	Display   model.DisplayStore
 }
 
-// Run uses the terminal's alternate screen. The QR, drafts and chat contents
-// are never sent to stdout, the terminal title, the clipboard or a log.
+// Run uses the terminal's alternate screen. Only an explicit copy action
+// writes selected text to the clipboard. The QR is never selectable.
 func Run(ctx context.Context, api model.API, opts Options) error {
 	screen, err := newTerminalScreen()
 	if err != nil {
@@ -31,10 +32,16 @@ func Run(ctx context.Context, api model.API, opts Options) error {
 	}
 	defer screen.Fini()
 	screen.EnablePaste()
-	screen.EnableMouse(tcell.MouseButtonEvents)
+	screen.EnableMouse(tcell.MouseDragEvents)
 	screen.EnableFocus()
 	screen.SetCursorStyle(tcell.CursorStyleSteadyBar)
-	return newApp(screen, api, opts).run(ctx)
+	a := newApp(screen, api, opts)
+	if !opts.LoginOnly && clipboard.Local() {
+		session, stop := context.WithCancel(ctx)
+		defer stop()
+		a.clip.desktop = clipboard.System{Session: session}
+	}
+	return a.run(ctx)
 }
 
 type focus int
@@ -92,6 +99,7 @@ type chatView struct {
 	openWhenLoaded bool
 	history        timeline
 	drafts         map[string]*draft
+	drag           textDrag
 	previewCache   previewCache
 }
 
@@ -99,6 +107,7 @@ type viewCache struct {
 	composerLines []line
 	composerText  string
 	composerWidth int
+	composerStart int
 	composerState composerFastState
 	headerCache   headerCache
 }
@@ -138,6 +147,7 @@ type composerFastState struct {
 	dIssue         string
 	dUnsentLen     int
 	dHadValue      bool
+	dSelecting     bool
 	inputY         int
 	inputRows      int
 	inputWidth     int
@@ -173,6 +183,7 @@ type app struct {
 	layout                      layout
 	dayStart, dayEnd, yestStart int64
 	paste                       *paste
+	clip                        clipboardState
 	notice                      string
 	noticeStyle                 styleID
 
@@ -370,6 +381,18 @@ func (a *app) run(parent context.Context) error {
 			}
 		case result := <-a.sends:
 			a.sent(result)
+			draw = true
+		case result := <-a.clip.written:
+			a.copied(result)
+			draw = true
+		case result := <-a.clip.read:
+			a.clipboardReady(result)
+			draw = true
+		case <-a.clip.timeout:
+			a.clipboardReady(clipboardResult{err: context.DeadlineExceeded})
+			draw = true
+		case <-a.drag.after:
+			a.scrollDrag()
 			draw = true
 		case result := <-a.marks:
 			if a.marked(result) {

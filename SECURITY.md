@@ -30,6 +30,10 @@ Al ampliar una imagen en un escritorio local, WhatsCLI puede abrir su propia ven
 
 El perfil guarda también el ajuste de privacidad de F3. Por defecto, la conversación se oculta al perder el foco si la terminal comunica ese cambio. Si desactivas la ocultación, cualquiera que vea la ventana podrá leerla y ver las imágenes ya cargadas. El QR mantiene la protección. Ctrl+P oculta la pantalla de forma manual en ambos modos. Estas medidas no bloquean la sesión del sistema ni impiden que una terminal grabe su contenido.
 
+WhatsCLI solo accede al portapapeles al pedir una copia o un pegado. Seleccionar texto no lo copia. El QR y las imágenes quedan fuera de la selección. El texto copiado puede permanecer en el portapapeles o en su historial después de cerrar WhatsCLI, ocultar la pantalla o caducar el mensaje. Otras aplicaciones pueden leerlo.
+
+En sesiones identificadas como SSH o Mosh se solicita el portapapeles de la terminal con OSC 52. La terminal decide si permite leer o escribir y puede pedir confirmación. Al pegar en una sesión remota se transmite el texto al equipo donde se ejecuta WhatsCLI. Se descartan las respuestas de pegado sin petición activa y se cancela la petición al ocultar la pantalla o cuando la terminal avisa de que se ha perdido el foco.
+
 Los mensajes de una sola visualización se representan mediante un aviso. Los temporales con caducidad conocida se filtran al vencer y se purgan. Si el cliente detecta que son temporales y desconoce el plazo, oculta su contenido. Se retienen identificadores mínimos para evitar duplicados, reaparición de mensajes vencidos y reutilización de claves de envío.
 
 Los bloqueos de chat y los indicadores de privacidad avanzada que recibe el cliente retiran el contenido de esos chats del índice. Las ediciones y eliminaciones se aplican al recibirlas. Los cambios del móvil pueden llegar tarde, en especial durante la primera sincronización. Una consulta sin conexión solo refleja lo que el equipo conocía cuando estuvo en línea. El borrado local no garantiza la eliminación forense en un SSD ni afecta a copias de seguridad.
@@ -58,7 +62,7 @@ En Linux y macOS el cambio de ejecutable se hace mediante un renombrado atómico
 
 | Situación | Acción |
 |---|---|
-| Solo quieres salir | Pulsa Ctrl+C. La sesión queda guardada. |
+| Solo quieres salir | Si hay una selección, quítala con Esc. Pulsa Ctrl+C. La sesión queda guardada. |
 | Se bloqueó el llavero | Desbloquéalo en tu escritorio y vuelve a abrir el mismo perfil. |
 | El QR ha caducado | Sal y abre `whatscli` otra vez para obtener uno nuevo. |
 | El perfil ya está abierto | Cierra el propietario o inícialo con `--share` si necesitas acceso simultáneo. |
