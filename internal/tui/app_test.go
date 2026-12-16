@@ -233,6 +233,9 @@ func TestPrivateScreenAndRevocation(t *testing.T) {
 	if a.selected.ID != "" || len(a.drafts) != 0 || strings.Contains(painted(s), "Clara") {
 		t.Fatal("data left visible after revocation")
 	}
+	if a.composerText != "" || a.composerLines != nil || a.headerCache.rawID != "" || a.composerState.selectedID != "" {
+		t.Fatal("render caches retained the draft or recipient after revocation")
+	}
 }
 
 func TestPasteConsoleLineEndings(t *testing.T) {
@@ -492,6 +495,32 @@ func TestReplyPreviewCannotResurrectDeletedText(t *testing.T) {
 	a.draw()
 	if strings.Contains(painted(s), "Quedamos") {
 		t.Fatal("reply showed a deleted message")
+	}
+}
+
+func TestReplyBannerUsesCurrentContactAndExpiry(t *testing.T) {
+	a, s, f := fixture(t, 100, 26)
+	press(a, tcell.KeyEnter, tcell.KeyCtrlR, tcell.KeyEnter)
+	a.draw()
+	for i := range f.Batch.Chats {
+		if f.Batch.Chats[i].ID == a.selected.ID {
+			f.Batch.Chats[i].Name = "Nombre nuevo"
+		}
+	}
+	a.want = all
+	refresh(t, a)
+	if !strings.Contains(painted(s), "↳ Nombre nuevo  ¿Quedamos") {
+		t.Fatal("reply kept the previous contact name")
+	}
+	for i := range f.Batch.Messages {
+		if f.Batch.Messages[i].ID == a.draft().replyTo {
+			f.Batch.Messages[i].ExpiresAt = time.Now().Unix() - 1
+		}
+	}
+	a.want = all
+	refresh(t, a)
+	if view := painted(s); strings.Contains(view, "Quedamos") || !strings.Contains(view, "Mensaje caducado") {
+		t.Fatal("reply displayed a message after learning it had expired")
 	}
 }
 

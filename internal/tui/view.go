@@ -126,7 +126,7 @@ func (a *app) tryFastComposerDraw(now time.Time) bool {
 	l := a.layout
 	x := l.mainX + 1
 	width := l.mainWidth - 2
-	p.beginRows(l.mainX+1, p.width, y0, y1)
+	p.beginRows(x, y0, y1)
 	p.cursorX, p.cursorY = x+2+col, y0+row-max(0, row-count+1)
 	p.putRune(x, y0, '›', p.accent)
 	if d.value == "" {
@@ -557,30 +557,7 @@ func (a *app) drawComposer(now time.Time) {
 	case d.replyTo != "":
 		// Derive the preview from the live index. Storing a copy in the
 		// draft could resurrect a message after deletion or expiration.
-		if d.replyExpiry > 0 && d.replyExpiry <= now.Unix() {
-			info, infoStyle = "Mensaje caducado. Esc cancela la respuesta.", p.warning
-		} else {
-			rc := &a.replyCache
-			if rc.replyTo != d.replyTo || rc.historyRev != a.history.rev {
-				rc.replyTo, rc.historyRev = d.replyTo, a.history.rev
-				found := false
-				for _, m := range a.history.items {
-					if m.ID == d.replyTo {
-						found = true
-						if m.Kind == "deleted" {
-							rc.info, rc.style = "Mensaje eliminado. Esc cancela la respuesta.", p.warning
-						} else {
-							rc.info, rc.style = "↳ "+sender(m, a.selected)+"  "+plain(m.Text, false), p.name
-						}
-						break
-					}
-				}
-				if !found {
-					rc.info, rc.style = "↳ "+time.Unix(d.replyAt, 0).Format("02/01/2006 15:04"), p.name
-				}
-			}
-			info, infoStyle = rc.info, rc.style
-		}
+		info, infoStyle = a.replyBanner(d, now.Unix())
 	}
 	l.inputY = p.height - 2 - count
 	rule := l.inputY - 1
@@ -622,6 +599,26 @@ func (a *app) drawComposer(now time.Time) {
 	for i, l := range lines[start : start+count] {
 		p.put(x+2, y+i, width-2, l.text, p.text)
 	}
+}
+
+func (a *app) replyBanner(d *draft, now int64) (string, styleID) {
+	const expired = "Mensaje caducado. Esc cancela la respuesta."
+	if d.replyExpiry > 0 && d.replyExpiry <= now {
+		return expired, a.p.warning
+	}
+	for _, m := range a.history.items {
+		if m.ID != d.replyTo {
+			continue
+		}
+		if m.ExpiresAt > 0 && m.ExpiresAt <= now {
+			return expired, a.p.warning
+		}
+		if m.Kind == "deleted" {
+			return "Mensaje eliminado. Esc cancela la respuesta.", a.p.warning
+		}
+		return "↳ " + sender(m, a.selected) + "  " + plain(m.Text, false), a.p.name
+	}
+	return "↳ " + time.Unix(d.replyAt, 0).Format("02/01/2006 15:04"), a.p.name
 }
 
 func (a *app) drawFooter() {

@@ -240,6 +240,25 @@ func TestBrokenThumbnailFallsBackOnce(t *testing.T) {
 	}
 }
 
+func TestPreviewWorkerCanExitWithFullQueue(t *testing.T) {
+	a, _, _ := fixture(t, 90, 22)
+	ctx, cancel := context.WithCancel(t.Context())
+	a.ctx = ctx
+	// Scrolling can leave results from cancelled jobs in the queue.
+	// At shutdown the event loop no longer consumes them.
+	a.previews.done = make(chan previewResult, 1)
+	a.previews.done <- previewResult{}
+	defer func() { <-a.previews.done }()
+	a.loadImage(&previewJob{}, nil)
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		a.wg.Wait()
+		close(done)
+	}()
+	take(t, done)
+}
+
 func TestLatePreviewCannotSurviveNavigationOrPrivacy(t *testing.T) {
 	for _, action := range []string{"disable", "hide", "blur", "chat", "delete", "lock", "logout", "scroll"} {
 		t.Run(action, func(t *testing.T) {

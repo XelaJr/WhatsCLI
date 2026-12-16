@@ -698,6 +698,33 @@ func TestKittyGPUCacheReusesPixelsAcrossScrollAndF4AndPurgesOnPrivacy(t *testing
 	}
 }
 
+func TestEmptyHistoryPurgesCachedThumbnails(t *testing.T) {
+	a, _, _, tty := nativeViewer(t)
+	finishTransfer(t, a)
+	a.saveHistoryPreviews()
+	tty.Reset()
+	a.history.set(model.Messages{})
+	a.draw()
+	if len(a.previewCache.entries) != 0 || len(a.p.graphics.resident) != 0 || !strings.Contains(tty.String(), "a=d,d=I") {
+		t.Fatal("empty history left a cached image in the app or the terminal")
+	}
+}
+
+func TestSessionCacheOnlyKeepsNonExpiringThumbnails(t *testing.T) {
+	a, _, _ := fixture(t, 96, 30)
+	a.display.ShowMedia = true
+	thumb := &terminalImage{size: image.Pt(2, 2)}
+	a.history.previews = map[string]*preview{
+		"normal": {message: model.Message{ID: "normal"}, native: thumb, file: []byte("attachment")},
+		"timed":  {message: model.Message{ID: "timed", ExpiresAt: time.Now().Unix() + 60}, native: thumb},
+	}
+	a.saveHistoryPreviews()
+	entry := a.previewCache.entries[mediaKey{id: "normal"}]
+	if len(a.previewCache.entries) != 1 || entry == nil || entry.entry.native != thumb || entry.entry.file != nil {
+		t.Fatal("only the permanent thumbnail should be available on a future visit")
+	}
+}
+
 func TestSessionPreviewCacheInstantChatSwitchAndPrivacyWipe(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	a, _, api := fixture(t, 110, 36)

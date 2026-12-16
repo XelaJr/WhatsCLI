@@ -171,14 +171,16 @@ func (c *previewCache) put(p *preview, cell image.Point, mono, kitty bool, maxHe
 	if p == nil || p.err != nil || !p.ready() {
 		return
 	}
-	if p.message.ExpiresAt > 0 && p.message.ExpiresAt <= time.Now().Unix() {
+	// Only the active page has an expiry timer. Never keep disappearing
+	// images or full attachments in the cache between conversations.
+	if p.message.ExpiresAt > 0 {
 		return
 	}
 	if c.entries == nil {
 		c.entries = make(map[mediaKey]*cachedPreview, 16)
 	}
 	key := mediaKey{p.message.ChatID, p.message.ID}
-	approx := len(p.file)
+	approx := cap(p.tile.cells) * 8 // each pixel occupies eight bytes
 	if p.native != nil {
 		approx += len(p.native.data)
 		if p.native.pixels != nil {
@@ -192,62 +194,28 @@ func (c *previewCache) put(p *preview, cell image.Point, mono, kitty bool, maxHe
 		c.bytes -= old.approxB
 	}
 	c.clock++
+	thumb := *p
+	thumb.file = nil
 	c.entries[key] = &cachedPreview{
-		entry: p, cell: cell, mono: mono, kitty: kitty, maxHeight: maxHeight,
+		entry: &thumb, cell: cell, mono: mono, kitty: kitty, maxHeight: maxHeight,
 		approxB: approx, usedAt: c.clock,
 	}
 	c.bytes += approx
-	c.evict(key)
+	c.evict()
 }
 
-func (c *previewCache) evict(keep mediaKey) {
+func (c *previewCache) evict() {
 	for len(c.entries) > maxSessionCachedPreviews || c.bytes > maxSessionCachedBytes {
 		var oldestKey mediaKey
 		var oldest *cachedPreview
 		for k, v := range c.entries {
-			if k == keep {
-				continue
-			}
 			if oldest == nil || v.usedAt < oldest.usedAt {
 				oldestKey, oldest = k, v
 			}
 		}
-		if oldest == nil {
-			return
-		}
-		// Drop retained full file first if that brings us under budget,
-		// keeping the lightweight encoded thumbnail cached.
-		if len(oldest.entry.file) > 0 && len(c.entries) <= maxSessionCachedPreviews {
-			c.bytes -= len(oldest.entry.file)
-			oldest.approxB -= len(oldest.entry.file)
-			oldest.entry.file = nil
-			continue
-		}
 		c.bytes -= oldest.approxB
 		delete(c.entries, oldestKey)
 	}
-}
-
-func (c *previewCache) get(m model.Message, cell image.Point, mono, kitty bool, maxHeight int, nowUnix int64) *preview {
-	if len(c.entries) == 0 {
-		return nil
-	}
-	key := mediaKey{m.ChatID, m.ID}
-	cp, ok := c.entries[key]
-	if !ok {
-		return nil
-	}
-	if !sameImage(cp.entry.message, m) || (m.ExpiresAt > 0 && m.ExpiresAt <= nowUnix) {
-		c.bytes -= cp.approxB
-		delete(c.entries, key)
-		return nil
-	}
-	if cp.cell != cell || cp.mono != mono || cp.kitty != kitty || (cell != (image.Point{}) && cp.maxHeight != maxHeight) {
-		return nil
-	}
-	c.clock++
-	cp.usedAt = c.clock
-	return cp.entry
 }
 
 func (a *app) saveHistoryPreviews() {
@@ -260,9 +228,7 @@ func (a *app) saveHistoryPreviews() {
 	}
 	kitty := a.p.graphics != nil && a.p.graphics.protocol == kittyProtocol
 	for _, p := range h.previews {
-		if p != nil && p.err == nil && p.ready() {
-			a.previewCache.put(p, h.previewCell, h.monochrome, kitty, h.previewHeight)
-		}
+		a.previewCache.put(p, h.previewCell, h.monochrome, kitty, h.previewHeight)
 	}
 }
 
@@ -271,20 +237,35 @@ func (a *app) hydrateHistoryPreviews() {
 		return
 	}
 	h := &a.history
-	nowUnix := time.Now().Unix()
 	kitty := a.p.graphics != nil && a.p.graphics.protocol == kittyProtocol
 	for _, m := range h.items {
-		if m.MediaMissing || (m.Kind != "image" && m.Kind != "sticker") {
-			continue
-		}
 		if h.previews[m.ID] != nil {
 			continue
 		}
-		if cached := a.previewCache.get(m, h.previewCell, h.monochrome, kitty, h.previewHeight, nowUnix); cached != nil {
-			if h.previews == nil {
-				h.previews = make(map[string]*preview)
-			}
-			h.previews[m.ID] = cached
+		key := mediaKey{m.ChatID, m.ID}
+		cp := a.previewCache.entries[key]
+		if cp == nil {
+			continue
+		}
+		if !sameImage(cp.entry.message, m) {
+			// A deletion or edit while away must purge terminal copies too.
+			h.pruned = true
+			continue
+		}
+		if cp.cell != h.previewCell || cp.mono != h.monochrome || cp.kitty != kitty ||
+			(cp.cell != (image.Point{}) && cp.maxHeight != h.previewHeight) {
+			continue
+		}
+		// Transfer ownership to the page before an upgrade can change
+		// the thumbnail's size or attach a downloaded file to it.
+		delete(a.previewCache.entries, key)
+		a.previewCache.bytes -= cp.approxB
+		if h.previews == nil {
+			h.previews = make(map[string]*preview)
+		}
+		h.previews[m.ID] = cp.entry
+		if h.width > 0 {
+			h.invalidateLayout() // an appended placeholder may now span several rows
 		}
 	}
 }
@@ -317,6 +298,7 @@ func (h *timeline) prunePreviews() {
 	}
 	if len(h.items) == 0 {
 		h.previews = nil
+		h.pruned = true
 		return
 	}
 	// Check in-place without reallocating a new map on every update.
@@ -565,7 +547,12 @@ func (a *app) loadImage(job *previewJob, file []byte) {
 				}
 			}
 		}
-		l.done <- previewResult{job, p}
+		// A cancelled job can finish after the loop stops draining results.
+		// Still report individual timeouts while the app is running.
+		select {
+		case l.done <- previewResult{job, p}:
+		case <-a.ctx.Done():
+		}
 	})
 }
 
@@ -760,7 +747,8 @@ func (h *timeline) appendPreview(i, width int, anchored bool) {
 
 func (p *painter) imageRow(x, y int, entry *preview, t *imageTile, line int) {
 	if p.graphics != nil && entry.native != nil {
-		p.graphics.row(entry.native, x, y, t.cols, t.rows, line)
+		place := p.graphics.row(entry.native, x, y, t.cols, t.rows, line)
+		place.ephemeral = entry.message.ExpiresAt > 0
 		return
 	}
 	offset := y*p.width + x

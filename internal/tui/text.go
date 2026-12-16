@@ -283,6 +283,9 @@ func elide(s string, width int) string {
 	if rem == 0 {
 		return s[:cut] + "…"
 	}
+	// The single-cell prefix already fits alongside the ellipsis,
+	// even if the next grapheme takes all remaining columns.
+	cut = i
 	state := -1
 	for i < n {
 		cluster, _, size, next := uniseg.FirstGraphemeClusterInString(s[i:], state)

@@ -244,17 +244,17 @@ func (p *painter) begin() {
 	p.cursorX, p.cursorY = -1, -1
 }
 
-// beginRows prepares a partial redraw of [y0, y1) on top of the previous frame.
-func (p *painter) beginRows(x0, x1, y0, y1 int) {
+// A partial redraw only touches the composer. The spare buffer can hold
+// an older sidebar, but showRows compares and commits each entire row.
+// The caller falls back to a full frame for rows containing clusters.
+func (p *painter) beginRows(x, y0, y1 int) {
 	w := p.width
 	for y := y0; y < y1; y++ {
 		off := y * w
-		copy(p.frame[off+x0:off+x1], p.blank[off+x0:off+x1])
+		copy(p.frame[off:off+x], p.last[off:off+x])
+		copy(p.frame[off+x:off+w], p.blank[off+x:off+w])
 		p.rowClust[y] = false
 	}
-	// Preserve existing cluster references outside [y0, y1) by swapping?
-	// Only call beginRows when no clusters exist outside or when clusters are
-	// cleanly isolated to [y0, y1).
 	p.clusters = p.clusters[:0]
 	p.cursorX, p.cursorY = -1, -1
 }
@@ -326,13 +326,11 @@ func (p *painter) showRange(y0, y1 int, sync, full bool) {
 		p.prevClust, p.clusters = p.clusters, p.prevClust
 		p.prevRowCl, p.rowClust = p.rowClust, p.prevRowCl
 	} else {
+		// Rows outside the composer still reference p.prevClust.
 		for y := y0; y < y1; y++ {
 			off := y * w
 			copy(p.last[off:off+w], p.frame[off:off+w])
 			p.prevRowCl[y] = p.rowClust[y]
-		}
-		if len(p.clusters) > 0 || len(p.prevClust) > 0 {
-			p.prevClust, p.clusters = p.clusters, p.prevClust
 		}
 	}
 	if !changed {

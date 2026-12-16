@@ -430,7 +430,7 @@ type placement struct {
 	first, total     int // visible rows of a thumbnail in the conversation
 	crop             image.Rectangle
 	inset            image.Point // sub-cell positioning for a 1:1 crop
-	ephemeral        bool        // full-screen viewer image: always d=I when hidden
+	ephemeral        bool        // viewer or disappearing image: always d=I when hidden
 }
 
 const maxResidentKittyImages = 24
@@ -491,12 +491,13 @@ func (g *terminalGraphics) cellSize() image.Point {
 	return image.Point{}
 }
 
-func (g *terminalGraphics) row(src *terminalImage, x, y, cols, total, line int) {
+func (g *terminalGraphics) row(src *terminalImage, x, y, cols, total, line int) *placement {
 	if n := len(g.next); n != 0 && g.next[n-1].src == src {
 		g.next[n-1].rows++
-		return
+		return &g.next[n-1]
 	}
 	g.next = append(g.next, placement{src: src, x: x, y: y, cols: cols, rows: 1, first: line, total: total})
+	return &g.next[len(g.next)-1]
 }
 
 func appendKittyDelete(buf []byte, freeData bool, id uint32) []byte {
@@ -548,16 +549,14 @@ func (g *terminalGraphics) takeResident(src *terminalImage) uint32 {
 }
 
 func (g *terminalGraphics) purgeResident() {
-	if len(g.residentOrder) == 0 {
-		return
-	}
 	for _, src := range g.residentOrder {
 		if id, ok := g.resident[src]; ok {
 			g.cmdBuf = appendKittyDelete(g.cmdBuf, true, id)
 		}
 	}
 	clear(g.resident)
-	g.residentOrder = g.residentOrder[:0]
+	g.residentOrder = nil
+	g.txBuf = nil
 }
 
 // Delete placements AND their pixel data before painting a privacy screen.

@@ -61,6 +61,9 @@ func TestTextWrapAndWindow(t *testing.T) {
 	if elide("hola🌍", 5) != "hola…" {
 		t.Fatal("elide cut a glyph")
 	}
+	if got := elide("Ana María ❤️ casa", 10); got != "Ana María…" {
+		t.Fatalf("elide dropped text before an emoji: %q", got)
+	}
 	if e.insert("too long", len(e.value)+1) {
 		t.Fatal("accepted oversized insert")
 	}

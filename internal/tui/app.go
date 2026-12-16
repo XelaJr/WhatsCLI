@@ -80,6 +80,7 @@ type chatPage struct {
 // chatView is discarded in its entirety on logout or revocation before the
 // application can show the pairing screen for a different account.
 type chatView struct {
+	viewCache
 	focus          focus
 	chats          [2]chatPage
 	chatsRev       uint64
@@ -92,6 +93,14 @@ type chatView struct {
 	history        timeline
 	drafts         map[string]*draft
 	previewCache   previewCache
+}
+
+type viewCache struct {
+	composerLines []line
+	composerText  string
+	composerWidth int
+	composerState composerFastState
+	headerCache   headerCache
 }
 
 type composerFastState struct {
@@ -143,13 +152,6 @@ type headerCache struct {
 	cleanID        string
 }
 
-type replyBannerCache struct {
-	replyTo    string
-	historyRev uint64
-	info       string
-	style      styleID
-}
-
 type app struct {
 	chatView
 	display                     model.Display
@@ -169,12 +171,6 @@ type app struct {
 	generation                  uint64
 	helpTop                     int
 	layout                      layout
-	composerLines               []line
-	composerText                string
-	composerWidth               int
-	composerState               composerFastState
-	headerCache                 headerCache
-	replyCache                  replyBannerCache
 	dayStart, dayEnd, yestStart int64
 	paste                       *paste
 	notice                      string

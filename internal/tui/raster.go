@@ -99,8 +99,9 @@ func (g *terminalGraphics) clearRasterCache() {
 		return
 	}
 	clear(g.rasterCache)
-	g.rasterOrder = g.rasterOrder[:0]
+	g.rasterOrder = nil
 	g.rasterBytes = 0
+	g.cmdBuf = nil
 }
 
 func (g *terminalGraphics) getRasterCache(key rasterCacheKey) *cachedRaster {

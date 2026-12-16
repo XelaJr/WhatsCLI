@@ -286,6 +286,7 @@ func (a *app) apply(s snapshot) bool {
 			c.items = slices.DeleteFunc(c.items, func(chat model.Chat) bool { return chat.ID == a.selected.ID })
 			a.chatsRev++
 			delete(a.drafts, a.selected.ID)
+			a.viewCache = viewCache{}
 			a.previewCache.clear()
 			if a.p.graphics != nil {
 				a.p.graphics.purgeNext = true
