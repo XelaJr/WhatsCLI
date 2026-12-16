@@ -25,6 +25,7 @@ const (
 	Previous  = 11
 	Next      = 12
 	HideMedia = 13
+	Copy      = 14
 )
 
 func Local() bool {
@@ -105,7 +106,7 @@ func Show(ctx context.Context, pic *image.RGBA, actual bool) int {
 	if err := cmd.Wait(); err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
 			switch code := exit.ExitCode(); code {
-			case Mask, Previous, Next, HideMedia:
+			case Mask, Previous, Next, HideMedia, Copy:
 				return code
 			}
 		}

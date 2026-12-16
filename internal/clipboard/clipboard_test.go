@@ -1,12 +1,18 @@
 package clipboard
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	_ "golang.org/x/image/bmp"
 )
 
 func TestRemoteSessionsNeverUseDesktop(t *testing.T) {
@@ -48,4 +54,36 @@ func TestDesktopClipboardRoundTrip(t *testing.T) {
 			t.Fatalf("read above limit: %v", err)
 		}
 	}
+	if _, err := c.ReadImage(ctx, 8192); !errors.Is(err, ErrNoImage) {
+		t.Fatalf("read a stale image after copying text: %v", err)
+	}
+	if err := c.WriteImage(ctx, clipboardPNG(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ReadImage(ctx, 8); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("image read above limit: %v", err)
+	}
+	data, err := c.ReadImage(ctx, 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil || got.Bounds().Size() != image.Pt(9, 7) || color.RGBAModel.Convert(got.At(4, 5)) != (color.RGBA{96, 175, 20, 255}) {
+		t.Fatalf("pixels did not round-trip: %v", err)
+	}
+}
+
+func clipboardPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 9, 7))
+	for y := range 7 {
+		for x := range 9 {
+			img.SetRGBA(x, y, color.RGBA{R: uint8(24 * x), G: uint8(35 * y), B: uint8(y * x), A: 255})
+		}
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
 }

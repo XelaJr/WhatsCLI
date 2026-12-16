@@ -65,6 +65,15 @@ func (a *app) syncWindow() {
 		return
 	}
 	d := &h.detail
+	if d.copyOnReturn {
+		// The separate viewer never gets clipboard access. Wait until
+		// the terminal regains focus and refreshes the conversation.
+		if a.active() && !a.layout.tooSmall {
+			a.copySelectedImage()
+			h.zoomTo("")
+		}
+		return
+	}
 	if !a.active() || a.layout.tooSmall || d.full == nil || d.full.pixels == nil ||
 		d.windowFailed || a.p.graphics != nil && !d.windowRequested {
 		return
@@ -80,6 +89,9 @@ func (a *app) finishWindow(result int) {
 	a.closeWindow()
 	h := &a.history
 	switch result {
+	case photowindow.Copy:
+		h.detail.copyOnReturn = true
+		h.detail.waitFocus = a.blurred
 	case photowindow.Previous, photowindow.Next:
 		step := 1
 		if result == photowindow.Previous {
@@ -93,6 +105,7 @@ func (a *app) finishWindow(result int) {
 		h.detail.windowFailed = true
 	case photowindow.Mask:
 		a.hidden = true
+		a.localImage = nil
 		a.clearPreviews()
 	case photowindow.HideMedia:
 		if a.display.ShowMedia {

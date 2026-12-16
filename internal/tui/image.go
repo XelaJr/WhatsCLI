@@ -13,6 +13,7 @@ import (
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
 	"github.com/gdamore/tcell/v2"
+	"golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/webp"
 )
@@ -20,12 +21,16 @@ import (
 // Check dimensions before allocating the raster. The same limits apply
 // to embedded previews and the attachment opened in the viewer.
 func decodeImage(ctx context.Context, data []byte) image.Image {
-	if len(data) == 0 || len(data) > model.MaxImageBytes || ctx.Err() != nil {
+	return decodeBoundedImage(ctx, data, model.MaxImageBytes)
+}
+
+func decodeBoundedImage(ctx context.Context, data []byte, maxBytes int) image.Image {
+	if len(data) == 0 || len(data) > maxBytes || ctx.Err() != nil {
 		return nil
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 8192 || cfg.Height > 8192 ||
-		cfg.Width*cfg.Height > 12<<20 {
+		cfg.Width*cfg.Height > model.MaxImagePixels {
 		return nil
 	}
 	var src image.Image
@@ -34,6 +39,11 @@ func decodeImage(ctx context.Context, data []byte) image.Image {
 		src, err = jpeg.Decode(bytes.NewReader(data))
 	case "png":
 		src, err = png.Decode(bytes.NewReader(data))
+	case "bmp":
+		if maxBytes != maxClipboardImageBytes {
+			return nil
+		}
+		src, err = bmp.Decode(bytes.NewReader(data))
 	case "webp":
 		if len(data) >= 30 && string(data[12:16]) == "VP8X" && data[20]&2 != 0 {
 			src = firstStickerFrame(data, cfg)

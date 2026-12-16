@@ -36,6 +36,9 @@ func (a *app) event(ev tcell.Event) bool {
 		a.drag = textDrag{}
 		if a.blurred {
 			a.cancelPaste()
+			if a.maskOnBlur() {
+				a.localImage = nil
+			}
 		}
 		if !a.blurred && wasBlurred && a.maskOnBlur() {
 			a.reveal()
@@ -94,6 +97,7 @@ func (a *app) event(ev tcell.Event) bool {
 }
 
 func (a *app) cancelPaste() {
+	a.cancelImageCopy()
 	a.clip.stopRead()
 	// Keep consuming bracketed data up to its end marker, even if the
 	// original field disappeared. It must not turn into shortcuts.
@@ -109,7 +113,7 @@ func (a *app) key(ev *tcell.EventKey) bool {
 	k := clipboardKey(ev)
 	if a.clip.target != nil {
 		switch k {
-		case tcell.KeyEnter, tcell.KeyCtrlV:
+		case tcell.KeyEnter, tcell.KeyCtrlV, tcell.KeyF5:
 			// Don't send the previous draft while a read is outstanding.
 			return false
 		case tcell.KeyEsc:
@@ -124,17 +128,22 @@ func (a *app) key(ev *tcell.EventKey) bool {
 	}
 	switch k {
 	case tcell.KeyCtrlC:
+		if a.copySelectedImage() {
+			return false
+		}
 		if a.chatActive() && a.interactive() && !a.layout.tooSmall && a.hasSelection() {
 			a.copySelection()
 			return false
 		}
 		// Ctrl+Insert, Cmd+C and Ctrl+Shift+C are copy-only shortcuts.
 		return ev.Key() == tcell.KeyCtrlC && ev.Modifiers()&^tcell.ModCtrl == 0
-	case tcell.KeyCtrlV:
-		a.requestPaste()
+	case tcell.KeyCtrlV, tcell.KeyF5:
+		a.requestPaste(k == tcell.KeyF5)
 		return false
 	case tcell.KeyCtrlP:
+		a.cancelImageCopy()
 		a.clearSelection()
+		a.localImage = nil
 		a.hidden = !a.hidden
 		if !a.hidden {
 			a.reveal()
@@ -227,6 +236,10 @@ func (a *app) key(ev *tcell.EventKey) bool {
 		a.switchGroup()
 	case tcell.KeyCtrlR:
 		a.reply(-1)
+	case tcell.KeyCtrlD:
+		if a.focus == composer && !a.opts.ReadOnly {
+			a.removeLastPhoto()
+		}
 	case tcell.KeyCtrlY:
 		if a.focus == composer && !a.opts.ReadOnly {
 			a.draft().recover()
@@ -459,6 +472,8 @@ func (a *app) editKey(ev *tcell.EventKey) {
 			e.erase(e.bounds())
 		case ev.Key() == tcell.KeyDelete:
 			e.erase(e.pos, e.after(e.pos))
+		case e.pos == 0 && a.focus == composer && ev.Key() != tcell.KeyCtrlW:
+			a.removeLastPhoto()
 		case ev.Key() == tcell.KeyCtrlW:
 			e.eraseWord()
 		default:
@@ -472,6 +487,10 @@ func (a *app) editKey(ev *tcell.EventKey) {
 		e.moveTo(len(e.value), shift)
 	case tcell.KeyCtrlU:
 		*e = editor{}
+		if a.focus == composer && a.draft().photos[0] != nil {
+			a.draft().photos = draftPhotos{}
+			a.edited()
+		}
 	}
 	if before != e.value {
 		a.edited()
@@ -563,7 +582,7 @@ func (a *app) mouse(ev *tcell.EventMouse) {
 			}
 			for _, area := range a.history.shown {
 				if image.Pt(x, y).In(area.Rectangle) {
-					a.history.zoomTo(area.id)
+					a.openZoom(area.id)
 					return
 				}
 			}

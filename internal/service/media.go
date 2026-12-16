@@ -194,20 +194,27 @@ func (s *Service) LoadImage(ctx context.Context, m model.Message, size model.Ima
 	if err != nil {
 		return model.ImageData{}, err
 	}
-	// Check cheap atomic link state before querying the index.
-	if err := s.requireLinked(ctx); err != nil {
-		return model.ImageData{}, err
-	}
-	// Locks, revocation and expiry may have arrived during the network call.
-	current, err := s.index.Message(ctx, m.ChatID, m.ID)
-	if err != nil {
-		return model.ImageData{}, err
-	}
-	if !current.SameAttachment(m) {
-		return model.ImageData{}, model.ErrNotFound
-	}
-	if err := s.requireLinked(ctx); err != nil {
+	if err := s.CheckImage(ctx, m); err != nil {
 		return model.ImageData{}, err
 	}
 	return model.ImageData{Bytes: img, Size: model.FullSize}, nil
+}
+
+// CheckImage revalidates a downloaded or cached attachment before exposing
+// its pixels. Locks, revocations and expiry may have arrived in the meantime.
+func (s *Service) CheckImage(ctx context.Context, m model.Message) error {
+	if !ValidChatID(m.ChatID) || m.ID == "" || (m.Kind != "image" && m.Kind != "sticker") {
+		return model.ErrInvalid
+	}
+	if err := s.requireLinked(ctx); err != nil {
+		return err
+	}
+	current, err := s.index.Message(ctx, m.ChatID, m.ID)
+	if err != nil {
+		return err
+	}
+	if !current.SameAttachment(m) {
+		return model.ErrNotFound
+	}
+	return s.requireLinked(ctx)
 }

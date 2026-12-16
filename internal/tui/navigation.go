@@ -30,6 +30,7 @@ func (a *app) choose(group, index int) {
 	}
 	chat := items[index]
 	if chat.ID != a.selected.ID {
+		a.cancelImageCopy()
 		if a.focus == composer {
 			a.clearSelection()
 		}

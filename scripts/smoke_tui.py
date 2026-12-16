@@ -78,6 +78,30 @@ def check_clipboard(fd, base):
     assert not cli(base, "search", "StaleClipboard")["items"]
 
 
+def check_photo_paste(fd, base):
+    """Use only the demo and WhatsCLI's in-memory clipboard on this remote PTY."""
+    os.write(fd, b"\x1bOS")  # F4, then copy the open photo or sticker
+    expect(fd, b"Volver")
+    os.write(fd, b"\x03")
+    expect(fd, b"WhatsCLI")
+    os.write(fd, b"\x1bOS\x1b[15~")  # return, then F5
+    expect(fd, b"[image]")
+    os.write(fd, b"FotoAncla")
+    expect(fd, b"FotoAncla")
+    assert not cli(base, "search", "FotoAncla")["items"]
+    os.write(fd, b"\r")
+    until = time.monotonic() + 5
+    while True:
+        hits = cli(base, "search", "FotoAncla")["items"]
+        if hits and hits[0]["status"] == "sent":
+            break
+        if time.monotonic() >= until:
+            raise TimeoutError("Pasted demo photo was not recorded")
+    assert len(hits) == 1 and hits[0]["chat_id"] == ID
+    assert hits[0]["kind"] == "image" and hits[0]["text"] == "[Imagen] FotoAncla"
+    assert "media" not in hits[0]
+
+
 def run(base, graphics="text"):
     pid, fd = pty.fork()
     if not pid:
@@ -113,7 +137,8 @@ def run(base, graphics="text"):
             expect(fd, b"Ajustada", timeout=15)
             os.write(fd, b"1")
             expect(fd, b"Mover")
-            os.write(fd, b"\x1b[C")
+            # At Retina scale the sticker already fits horizontally.
+            os.write(fd, b"\x1b[B")
             expect(fd, marker)
             os.write(fd, b"\x10")
             expect(fd, b"Ctrl+P para volver")
@@ -160,6 +185,7 @@ def run(base, graphics="text"):
         os.write(fd, b"\x10")
         expect(fd, "▀".encode())
         assert not cli(base, "search", "BlurIgnored")["items"]
+        check_photo_paste(fd, base)
         os.write(fd, b"\x1bOQ")
         expect(fd, b"ocultos")
         status = finish(pid, fd)

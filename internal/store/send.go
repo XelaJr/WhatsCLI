@@ -18,6 +18,12 @@ import (
 // body with its byte length so the boundary cannot be confused with the quote.
 func digest(m model.Message) [sha256.Size]byte {
 	hash := sha256.New()
+	if m.Kind == "image" {
+		// Keep historical text digests unchanged. No valid text length can
+		// start with this prefix. The following JPEG hash is fixed-width.
+		hash.Write([]byte("image\x00"))
+		hash.Write(m.Media.UploadSHA256[:])
+	}
 	var size [8]byte
 	binary.BigEndian.PutUint64(size[:], uint64(len(m.Text)))
 	hash.Write(size[:])
@@ -31,8 +37,20 @@ func digest(m model.Message) [sha256.Size]byte {
 // Reserve durably commits a pending message and its optional idempotency key
 // before allowing a network operation. Only created=true authorizes dispatch.
 func (s *Store) Reserve(ctx context.Context, key string, m model.Message) (model.Message, bool, error) {
-	if len(key) > MaxKeyBytes || !m.FromMe || m.Edited || (m.Kind != "" && m.Kind != "text") ||
-		!utf8.ValidString(m.Text) || strings.TrimSpace(m.Text) == "" || len(m.Text) > model.MaxTextBytes {
+	maxBody := model.MaxTextBytes
+	switch m.Kind {
+	case "image":
+		if m.Media == nil || m.Media.UploadSHA256 == nil || len(m.Media.Download) != 0 ||
+			len(m.Media.Thumbnail) == 0 || len(m.Media.Thumbnail) > model.MaxThumbnailBytes {
+			return model.Message{}, false, model.ErrInvalid
+		}
+		maxBody += len("[Imagen] ")
+	case "", "text":
+	default:
+		return model.Message{}, false, model.ErrInvalid
+	}
+	if len(key) > MaxKeyBytes || !m.FromMe || m.Edited ||
+		!utf8.ValidString(m.Text) || strings.TrimSpace(m.Text) == "" || len(m.Text) > maxBody {
 		return model.Message{}, false, model.ErrInvalid
 	}
 	var reserved model.Message
@@ -42,6 +60,7 @@ func (s *Store) Reserve(ctx context.Context, key string, m model.Message) (model
 		if err != nil {
 			return writeScope{}, nil, err
 		}
+		defer w.releaseBuffers()
 		jid, err := w.resolve(m.ChatID)
 		if err != nil {
 			return writeScope{}, nil, err
@@ -132,4 +151,41 @@ func (s *Store) Reserve(ctx context.Context, key string, m model.Message) (model
 		return model.Message{}, false, err
 	}
 	return reserved, created, nil
+}
+
+// SaveUpload binds the authenticated reference to the pending thumbnail before
+// sending the key. An upload can take seconds, so check the reservation, timer
+// and quoted message again in the same transaction. Never recreate a row.
+func (s *Store) SaveUpload(ctx context.Context, m model.Message, quote *model.Message, ref []byte) error {
+	if len(ref) == 0 || len(ref) > model.MaxImageBytes || (quote == nil) != (m.ReplyTo == "") {
+		return model.ErrInvalid
+	}
+	return s.write(ctx, func(tx *sql.Tx) (writeScope, func(), error) {
+		if quote != nil {
+			current, err := lookupMessage(ctx, tx, m.ChatID, m.ReplyTo)
+			if err != nil {
+				return writeScope{}, nil, err
+			}
+			if !quote.SameAttachment(current) || quote.Text != current.Text || current.Kind == "deleted" {
+				return writeScope{}, nil, model.ErrNotFound
+			}
+		}
+		res, err := tx.ExecContext(bgCtx, `
+			UPDATE wc_media SET download=? WHERE download IS NULL AND seq=(
+				SELECT m.seq FROM wc_messages m JOIN wc_chats c ON c.jid=m.jid
+				WHERE m.jid=? AND m.mid=? AND m.mine=1 AND m.kind='image' AND m.status=1
+					AND m.ts=? AND m.expires=? AND m.reply_to=? AND m.body=? AND m.edited_at=0
+					AND (m.expires=0 OR m.expires>unixepoch())
+					AND (coalesce(c.timer,0)=0 OR (m.expires>0 AND m.expires-m.ts<=c.timer))
+					AND c.locked=0 AND c.visible=1
+			)
+		`, ref, m.ChatID, m.ID, m.Timestamp, m.ExpiresAt, m.ReplyTo, m.Text)
+		if err != nil {
+			return writeScope{}, nil, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return writeScope{}, nil, model.ErrNotFound
+		}
+		return writeScope{}, nil, nil
+	})
 }

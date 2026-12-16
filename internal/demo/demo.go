@@ -26,6 +26,16 @@ func (Transport) Send(ctx context.Context, _ model.Message, _ *model.Message, _ 
 	return time.Now().Unix(), ctx.Err()
 }
 
+// Only the demo stores an uploaded JPEG in place of a download reference.
+// Its encrypted index is temporary and there is no remote media server.
+func (Transport) SendImage(ctx context.Context, _ model.Message, _ *model.Message, _ uint32,
+	photo model.ImageUpload) (int64, error) {
+	if err := photo.SaveReference(ctx, photo.JPEG); err != nil {
+		return 0, err
+	}
+	return time.Now().Unix(), ctx.Err()
+}
+
 func Status() model.Status {
 	return model.Status{State: "online", Linked: true, Online: true, Synced: true, Demo: true}
 }
@@ -56,6 +66,9 @@ var fullHeart []byte
 func (Transport) DownloadImage(ctx context.Context, ref []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if len(ref) >= 3 && len(ref) <= model.MaxImageBytes && ref[0] == 0xff && ref[1] == 0xd8 && ref[2] == 0xff {
+		return ref, nil
 	}
 	switch string(ref) {
 	case "demo:faro":

@@ -1,4 +1,4 @@
-// Package clipboard transfers plain text to the local desktop only on request.
+// Package clipboard transfers plain text and images to the local desktop only on request.
 // The TUI handles the terminal protocol separately, including remote sessions.
 package clipboard
 
@@ -12,8 +12,9 @@ import (
 
 var (
 	ErrUnavailable = errors.New("desktop clipboard unavailable")
-	ErrTooLarge    = errors.New("clipboard text too large")
+	ErrTooLarge    = errors.New("clipboard data too large")
 	ErrNoText      = errors.New("clipboard has no text")
+	ErrNoImage     = errors.New("clipboard has no supported image")
 )
 
 // Session bounds X11 ownership when no standalone clipboard helper exists.

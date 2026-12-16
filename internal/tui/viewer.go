@@ -24,6 +24,7 @@ type imageDetail struct {
 	limit                                    image.Point
 	viewport                                 image.Point
 	windowRequested, windowFailed, waitFocus bool
+	copyOnReturn                             bool
 }
 
 func (d *imageDetail) setActual(on bool) {
@@ -105,7 +106,12 @@ func (a *app) enlarge() {
 			}
 		}
 	}
-	h.zoomTo(id)
+	a.openZoom(id)
+}
+
+func (a *app) openZoom(id string) {
+	a.notice, a.noticeUntil = "", nil
+	a.history.zoomTo(id)
 }
 
 func (h *timeline) stepImage(step int) {
@@ -184,7 +190,11 @@ func (a *app) drawZoom(now time.Time) bool {
 		p.put(2, height-2, w-4, " "+elide(label, w-6)+" ", p.muted)
 	}
 	p.center(height-3, elide(plain(entry.message.Text, false), w-2), p.muted)
-	pos := p.hintsFrom(1, height-1, "Esc Volver")
+	if a.notice != "" {
+		p.putElided(1, height-1, w-2, a.notice, a.noticeStyle)
+		return true
+	}
+	pos := p.hintsFrom(1, height-1, "Esc Volver", "^C Copiar")
 	if a.openPhoto != nil && (p.graphics != nil || d.windowFailed) {
 		pos = p.hintsFrom(pos, height-1, "V Ventana")
 	}
@@ -207,7 +217,7 @@ func (a *app) drawZoom(now time.Time) bool {
 			pos = p.hintsFrom(pos, height-1, "←→ Cambiar")
 		}
 	}
-	p.hintsFrom(pos, height-1, "F2 Ocultar fotos", "^P Ocultar", "F1 Ayuda", "^C Salir")
+	p.hintsFrom(pos, height-1, "F2 Ocultar fotos", "^P Ocultar", "F1 Ayuda")
 	return true
 }
 

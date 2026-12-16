@@ -3,6 +3,7 @@
 package clipboard
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -99,5 +100,80 @@ esac`)
 	}
 	if got, err := c.Read(t.Context(), len(want)); err != nil || got != want {
 		t.Fatalf("WSL clipboard read failed: %v", err)
+	}
+}
+
+func TestImageHelpers(t *testing.T) {
+	for _, backend := range []string{"wayland", "x11", "wsl"} {
+		t.Run(backend, func(t *testing.T) {
+			dir := isolatedDesktop(t)
+			t.Setenv("OUT", filepath.Join(dir, "copied"))
+			switch backend {
+			case "wayland":
+				fakeHelper(t, dir, "wl-copy", `test "$*" = "--type image/png" || exit 1
+/bin/cat > "$OUT"`)
+				fakeHelper(t, dir, "wl-paste", `case "$*" in
+    "--list-types") printf 'text/html\nimage/jpeg\nimage/png\n' ;;
+    "--no-newline --type image/png") /bin/cat "$OUT" ;;
+    *) exit 1 ;;
+esac`)
+			case "x11":
+				fakeHelper(t, dir, "xclip", `case "$*" in
+    "-selection clipboard -out -target TARGETS") printf 'TARGETS\nimage/png\n' ;;
+    "-selection clipboard -out -target image/png") /bin/cat "$OUT" ;;
+    "-selection clipboard -in -target image/png") /bin/cat > "$OUT" ;;
+    *) exit 1 ;;
+esac`)
+			case "wsl":
+				t.Setenv("DISPLAY", "")
+				t.Setenv("WSL_DISTRO_NAME", "test")
+				fakeHelper(t, dir, "powershell.exe", `test "$#" = 5 && test "$1 $2 $3 $4" = "-NoProfile -NonInteractive -STA -Command" || exit 1
+case "$5" in
+    *OpenStandardInput*SetImage*) /bin/cat > "$OUT" ;;
+    *GetImage*OpenStandardOutput*) /bin/cat "$OUT" ;;
+    *) exit 1 ;;
+esac`)
+			}
+			c := System{}
+			want := clipboardPNG(t)
+			if err := c.WriteImage(t.Context(), want); err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.ReadImage(t.Context(), len(want))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("image helper returned %d of %d bytes: %v", len(got), len(want), err)
+			}
+			if data, err := c.ReadImage(t.Context(), len(want)-1); !errors.Is(err, ErrTooLarge) || data != nil {
+				t.Fatalf("oversized image returned %d bytes: %v", len(data), err)
+			}
+		})
+	}
+}
+
+func TestImageHelperDoesNotFollowPathsOrStaleSelections(t *testing.T) {
+	dir := isolatedDesktop(t)
+	fakeHelper(t, dir, "xclip", "printf 'image/png\\n'")
+	fakeHelper(t, dir, "wl-paste", `test "$*" = "--list-types" || exit 1
+printf 'text/uri-list\ntext/plain\nimage/svg+xml\n'`)
+	c := System{}
+	if data, err := c.ReadImage(t.Context(), 8192); !errors.Is(err, ErrNoImage) || data != nil {
+		t.Fatalf("searched other selections despite a current text copy: %v", err)
+	}
+	for _, mime := range []string{"image/jpeg", "image/webp", "image/bmp"} {
+		t.Setenv("MIME", mime)
+		fakeHelper(t, dir, "wl-paste", `case "$*" in
+    "--list-types") printf '%s\n' "$MIME" ;;
+    "--no-newline --type $MIME") printf pixels ;;
+    *) exit 1 ;;
+esac`)
+		if data, err := c.ReadImage(t.Context(), 8192); err != nil || string(data) != "pixels" {
+			t.Fatalf("failed to read %s: %v", mime, err)
+		}
+	}
+	fakeHelper(t, dir, "wl-paste", "exec /bin/sleep 10")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if data, err := c.ReadImage(ctx, 8192); !errors.Is(err, context.DeadlineExceeded) || data != nil {
+		t.Fatalf("canceled helper returned %d bytes: %v", len(data), err)
 	}
 }

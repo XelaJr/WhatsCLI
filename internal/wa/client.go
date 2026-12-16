@@ -33,6 +33,7 @@ func init() {
 type requests interface {
 	historyAPI
 	Download(context.Context, whatsmeow.DownloadableMessage) ([]byte, error)
+	Upload(context.Context, []byte, whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 	IsLoggedIn() bool
 	IsConnected() bool
 	SendMessage(context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
