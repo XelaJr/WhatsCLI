@@ -3,6 +3,7 @@ package wa
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"net/http"
 	"strings"
 	"time"
@@ -104,7 +105,9 @@ func (c *Client) DownloadImage(ctx context.Context, ref []byte) ([]byte, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	key := string(im.GetFileEncSHA256())
+	// Only identical download references can share authenticated plaintext.
+	// The ciphertext hash alone omits the media key, plaintext hash and path.
+	key := sha256.Sum256(ref)
 
 	c.inflightMu.Lock()
 	flight := c.inflight[key]
@@ -136,7 +139,7 @@ func (c *Client) DownloadImage(ctx context.Context, ref []byte) ([]byte, error) 
 				waiters: 1,
 			}
 			if c.inflight == nil {
-				c.inflight = make(map[string]*imageFlight)
+				c.inflight = make(map[[sha256.Size]byte]*imageFlight)
 			}
 			c.inflight[key] = flight
 			c.inflightMu.Unlock()

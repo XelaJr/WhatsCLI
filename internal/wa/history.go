@@ -120,7 +120,7 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 					raw.ExtendedTextMessage == nil && raw.MessageContextInfo == nil && raw.ProtocolMessage == nil &&
 					raw.LimitSharingMessage == nil && raw.Acp2SettingMessage == nil &&
 					raw.DeviceSentMessage == nil && raw.BotInvokeMessage == nil && raw.EphemeralMessage == nil &&
-					raw.ViewOnceMessage == nil && raw.ViewOnceMessageV2 == nil && raw.ViewOnceMessageV2Extension == nil &&
+					!singleView(raw) &&
 					raw.SpoilerMessage == nil && raw.BotForwardedMessage == nil && raw.GroupMentionedMessage == nil &&
 					raw.AudioStickerMessage == nil && raw.LottieStickerMessage == nil &&
 					raw.DocumentWithCaptionMessage == nil && raw.EditedMessage == nil &&
@@ -181,7 +181,8 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 						if rawParticipant == "" && key != nil && key.Participant != nil {
 							rawParticipant = *key.Participant
 						}
-						if rawParticipant == "" {
+						// Resolving a participant can add a persistent alias to the batch.
+						if rawParticipant == "" || !chatOK || !validMessageID(mid) || ts <= 0 {
 							continue
 						}
 						p, ok := participants[rawParticipant]
@@ -202,7 +203,7 @@ func (c *Client) history(h *waHistorySync.HistorySync) bool {
 							}
 							participants[rawParticipant] = p
 						}
-						if p.valid && chatOK && validMessageID(mid) && ts > 0 {
+						if p.valid {
 							senderName := p.defaultNm
 							if p.known.priority < 3 && web.PushName != nil && *web.PushName != "" {
 								if trimmed := first(*web.PushName); trimmed != "" {

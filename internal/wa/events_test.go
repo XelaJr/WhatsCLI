@@ -283,6 +283,52 @@ func TestDuplicateContactSkippedOnLiveEvent(t *testing.T) {
 	}
 }
 
+func TestInvalidGroupHistoryDoesNotMergeParticipantAliases(t *testing.T) {
+	c, _ := indexedFixture(t)
+	if err := c.book.lids.PutLIDMapping(t.Context(), peerLID, peer); err != nil {
+		t.Fatal(err)
+	}
+	sink := &capture{}
+	c.sink = sink
+	items := historicalItems(2)
+	for _, item := range items {
+		item.Message.Key.Participant = new(peerLID.String())
+	}
+	items[0].Message.Key.ID = new("bad id")
+	items[1].Message.MessageTimestamp = nil
+	h := &waHistorySync.HistorySync{Conversations: []*waHistorySync.Conversation{
+		{ID: new(room.String()), Messages: items},
+	}}
+	if !c.history(h) || len(sink.batches) != 1 {
+		t.Fatal("missing group metadata")
+	}
+	if b := sink.batches[0]; len(b.Messages) != 0 || len(b.Aliases) != 0 {
+		t.Fatal("invalid group message affected participant data")
+	}
+}
+
+func TestHistoryPlainTextRespectsViewOnceMedia(t *testing.T) {
+	c, sink := fixture(t)
+	items := historicalItems(3)
+	for _, item := range items {
+		item.Message.Message.ImageMessage = &waE2E.ImageMessage{ViewOnce: new(true)}
+	}
+	items[0].Message.Key.FromMe = new(true)
+	items[2].Message.Key.Participant = new(peer.String())
+	h := &waHistorySync.HistorySync{Conversations: []*waHistorySync.Conversation{
+		{ID: new(peer.String()), Messages: items[:2]},
+		{ID: new(room.String()), Messages: items[2:]},
+	}}
+	if !c.history(h) || len(sink.batches) != 1 || len(sink.batches[0].Messages) != len(items) {
+		t.Fatal("missing history messages")
+	}
+	for _, m := range sink.batches[0].Messages {
+		if m.Kind != "view_once" || m.Text != "[Ver una vez en el móvil]" || m.Media != nil {
+			t.Errorf("view-once content indexed as ordinary text: %+v", m)
+		}
+	}
+}
+
 func TestHistoryFastPathParity(t *testing.T) {
 	c, sink := fixture(t)
 	c.book.remember(peer, label{"Rosa Prado", 3})

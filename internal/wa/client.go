@@ -4,6 +4,7 @@ package wa
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -64,9 +65,8 @@ type Client struct {
 	recoveries                 chan struct{}
 	mediaRequest               atomic.Pointer[mediaRequest]
 	groupsOnce                 sync.Once
-	importMu                   sync.Mutex
 	inflightMu                 sync.Mutex
-	inflight                   map[string]*imageFlight
+	inflight                   map[[sha256.Size]byte]*imageFlight
 	mediaWarmMu                sync.Mutex
 	mediaWarmAt                time.Time
 	mediaWarming               bool

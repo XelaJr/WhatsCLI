@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/model"
@@ -247,7 +248,57 @@ func TestThumbnailMagicBytes(t *testing.T) {
 	}
 }
 
+func TestDownloadImageIsolatesDistinctReferences(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := fixture(t)
+		c.history(historyBlock())
+		good := testImage()
+		release := make(chan struct{})
+		c.api.(*syntheticAPI).download = func(ctx context.Context, m whatsmeow.DownloadableMessage) ([]byte, error) {
+			if !bytes.Equal(m.GetMediaKey(), good.MediaKey) || !bytes.Equal(m.GetFileSHA256(), good.FileSHA256) || m.GetDirectPath() != good.GetDirectPath() {
+				return nil, whatsmeow.ErrInvalidMediaHMAC
+			}
+			select {
+			case <-release:
+				return []byte("private image"), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		go func() {
+			data, err := c.DownloadImage(t.Context(), previewSource(nil, good).Download)
+			if err != nil || string(data) != "private image" {
+				t.Errorf("valid image: %q, %v", data, err)
+			}
+		}()
+		synctest.Wait()
+		// The encrypted hash alone does not authenticate another reference.
+		for _, change := range []func(*waE2E.ImageMessage){
+			func(im *waE2E.ImageMessage) { im.MediaKey[0]++ },
+			func(im *waE2E.ImageMessage) { im.FileSHA256[0]++ },
+			func(im *waE2E.ImageMessage) { im.DirectPath = new("/other/path") },
+		} {
+			im := testImage()
+			change(im)
+			go func() {
+				data, err := c.DownloadImage(t.Context(), previewSource(nil, im).Download)
+				if data != nil || !errors.Is(err, model.ErrNotFound) {
+					t.Errorf("invalid reference shared another image: %q, %v", data, err)
+				}
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+	})
+}
+
 func TestDownloadImageSingleflightAndIndependentCancel(t *testing.T) {
+	synctest.Test(t, testSharedDownloadCancellation)
+}
+
+func testSharedDownloadCancellation(t *testing.T) {
 	c, _ := fixture(t)
 	c.history(historyBlock())
 	im := testImage()
@@ -289,8 +340,7 @@ func TestDownloadImageSingleflightAndIndependentCancel(t *testing.T) {
 	go func() { d, e := c.DownloadImage(ctxA, ref); chA <- res{d, e} }()
 	<-started
 	go func() { d, e := c.DownloadImage(ctxB, ref); chB <- res{d, e} }()
-	// Give caller B a moment to attach to the in-flight request.
-	time.Sleep(15 * time.Millisecond)
+	synctest.Wait() // Both callers have joined the download.
 
 	cancelA()
 	if rA := <-chA; !errors.Is(rA.err, context.Canceled) {
@@ -319,12 +369,13 @@ func TestDownloadImageSingleflightAndIndependentCancel(t *testing.T) {
 	wg.Go(func() { _, _ = c.DownloadImage(ctxC, ref) })
 	<-started2
 	wg.Go(func() { _, _ = c.DownloadImage(ctxD, ref) })
-	time.Sleep(15 * time.Millisecond)
+	synctest.Wait()
 	cancelC()
+	synctest.Wait()
 	select {
 	case <-canceledUnderlying:
 		t.Fatal("underlying download canceled while second waiter still active")
-	case <-time.After(15 * time.Millisecond):
+	default:
 	}
 	cancelD()
 	select {

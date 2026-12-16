@@ -276,7 +276,7 @@ func TestServiceFastPaths(t *testing.T) {
 		t.Fatal("Subscribe blocked on canceled context")
 	}
 
-	// 2. Expiry signal only fires for batches with expiring/edited/deleted items or chat timers.
+	// 2. A plain message can inherit a previously stored chat timer.
 	tx := &fullTransport{}
 	s.Attach(tx, model.Status{Linked: true, Online: true, Synced: true, State: "online"})
 	if err := s.Apply(ctx, model.Batch{Messages: []model.Message{{ID: "m1", ChatID: chatID, Text: "normal"}}}); err != nil {
@@ -284,8 +284,8 @@ func TestServiceFastPaths(t *testing.T) {
 	}
 	select {
 	case <-s.expiry:
-		t.Fatal("non-expiring batch signaled RunExpiry")
 	default:
+		t.Fatal("message without an explicit expiry did not wake RunExpiry")
 	}
 	if err := s.Apply(ctx, model.Batch{Messages: []model.Message{{ID: "m2", ChatID: chatID, ExpiresAt: 9999999999}}}); err != nil {
 		t.Fatal(err)

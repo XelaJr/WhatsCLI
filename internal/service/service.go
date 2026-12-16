@@ -132,21 +132,6 @@ func (s *Service) Subscribe(ctx context.Context) <-chan struct{} {
 	return ch
 }
 
-func batchMayChangeExpiry(b model.Batch) bool {
-	for i := range b.Messages {
-		m := &b.Messages[i]
-		if m.ExpiresAt > 0 || m.Edited || m.Kind == "deleted" {
-			return true
-		}
-	}
-	for i := range b.Chats {
-		if b.Chats[i].Expiration != nil && *b.Chats[i].Expiration > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Service) Apply(ctx context.Context, b model.Batch) error {
 	if st, _ := s.Status(ctx); st.State == "logged_out" {
 		return model.ErrUnlinked
@@ -154,7 +139,9 @@ func (s *Service) Apply(ctx context.Context, b model.Batch) error {
 	if err := s.index.Apply(ctx, b); err != nil {
 		return err
 	}
-	if batchMayChangeExpiry(b) {
+	// A stored chat timer can give a plain message an expiry during Apply.
+	// Only the index knows the resulting deadline. Wake it once per batch.
+	if len(b.Messages) > 0 {
 		signal(s.expiry)
 	}
 	s.notify()
