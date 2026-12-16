@@ -297,6 +297,27 @@ func Forget(dir string) error {
 	return p.Erase()
 }
 
+// LockForUpdate reserves an existing profile without unlocking the vault
+// or opening its database. There is nothing to reserve on a fresh install.
+// The caller closes a non-nil profile after replacing the executable.
+func LockForUpdate(dir string) (*vault.Profile, error) {
+	dir, err := (Options{Dir: dir}).dataDir()
+	if err != nil {
+		return nil, err
+	}
+	p, err := vault.Open(dir, false)
+	if errors.Is(err, vault.ErrEmpty) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = p.Lock(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
 func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		s.cancel()

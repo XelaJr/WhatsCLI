@@ -16,6 +16,7 @@ import (
 	"github.com/XelaJr/WhatsCLI/internal/local"
 	"github.com/XelaJr/WhatsCLI/internal/mcpserver"
 	"github.com/XelaJr/WhatsCLI/internal/model"
+	"github.com/XelaJr/WhatsCLI/internal/update"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
 )
 
@@ -297,6 +298,8 @@ func (p output) emit(v any) error {
 		} else {
 			fmt.Fprintf(&b, "Envío confirmado · %s · %s\n", safe(d.ChatID), safe(d.ID))
 		}
+	case updateResult:
+		d.write(&b)
 	default:
 		return model.ErrInternal
 	}
@@ -312,7 +315,7 @@ func (p output) emit(v any) error {
 func describe(err error) (failure, int) {
 	// Only return curated errors. A driver or library may use arbitrary
 	// inputs in an error message, including credentials or payload fragments.
-	for _, e := range []error{errUsage, errTTY, errConfirm, errKey, errStdin, mcpserver.ErrScope} {
+	for _, e := range []error{errUsage, errTTY, errConfirm, errKey, errStdin, errRelease, mcpserver.ErrScope} {
 		if errors.Is(err, e) {
 			return failure{"usage", e.Error()}, 2
 		}
@@ -327,9 +330,33 @@ func describe(err error) (failure, int) {
 			return failure{"session", e.Error()}, 1
 		}
 	}
+	// An update reports its own curated messages. Only the path of the
+	// executable and the requested version can vary in them.
+	var failed *update.Error
+	if errors.As(err, &failed) {
+		f := failure{"update", safe(failed.Error())}
+		switch failed.Kind {
+		case update.Busy:
+			f.Code = "busy"
+			return f, 4
+		case update.Network:
+			f.Code = "network"
+			return f, 4
+		case update.Denied:
+			f.Code = "forbidden"
+			return f, 5
+		case update.Missing:
+			f.Code = "not_found"
+		case update.Corrupt:
+			f.Code = "verification"
+		}
+		return f, 1
+	}
 	switch {
 	case errors.Is(err, vault.ErrEmpty):
 		return failure{"unlinked", vault.ErrEmpty.Error()}, 3
+	case errors.Is(err, errUpdateBusy):
+		return failure{"busy", errUpdateBusy.Error()}, 4
 	case errors.Is(err, vault.ErrBusy):
 		return failure{"busy", vault.ErrBusy.Error()}, 4
 	case errors.Is(err, errShareSend):

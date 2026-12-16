@@ -26,9 +26,24 @@ irm https://raw.githubusercontent.com/XelaJr/WhatsCLI/main/scripts/install.ps1 |
 
 Instala el binario nativo en `%LOCALAPPDATA%\Programs\WhatsCLI\whatscli.exe` y añade la carpeta al `PATH` del usuario. Si tenías otra terminal abierta, vuelve a abrirla.
 
-- Para **actualizar**, cierra todas las instancias de WhatsCLI y vuelve a ejecutar el mismo comando. Comprueba la versión instalada con `whatscli --version`.
 - Para fijar una versión concreta, define `WHATSCLI_VERSION` con una etiqueta como `v0.2.0`. Quita esa variable para volver a instalar la última versión estable.
 - Para elegir la carpeta de destino, define `WHATSCLI_INSTALL_DIR` antes de ejecutar el instalador.
+
+### Actualizar
+
+**Si tienes la v0.2.2 o una anterior**, cierra WhatsCLI y repite el [comando de instalación de tu sistema](#instalación-rápida). Esas versiones aún no incluyen el actualizador. Comprueba qué versión tienes con `whatscli --version`.
+
+Una vez instalado el actualizador, cierra las demás sesiones de WhatsCLI y ejecuta el siguiente comando.
+
+```sh
+whatscli --update
+```
+
+También puedes escribir `whatscli update`. WhatsCLI consulta la última versión estable y solo descarga el paquete si hay una más reciente. Verifica la suma SHA-256 y comprueba que el ejecutable arranca y devuelve la versión esperada antes de sustituir el anterior en su misma carpeta. El actualizador no abre el historial ni pide la clave del perfil.
+
+- `whatscli update --check` consulta si hay una versión nueva sin instalar nada. Puedes usarlo con la interfaz abierta.
+- `whatscli update --version v0.2.3` elige una versión concreta. También admite versiones preliminares y anteriores. Antes de volver atrás, comprueba que esa versión pueda abrir tu perfil.
+- `whatscli update --help` muestra todas las opciones. WhatsCLI solo busca actualizaciones cuando se lo pides.
 
 ## Empezar
 
@@ -163,6 +178,7 @@ whatscli chats --filter unread
 whatscli chats -q "Clara" --json
 whatscli search "billetes" --sync
 whatscli --offline
+whatscli update --check
 whatscli --help
 ```
 

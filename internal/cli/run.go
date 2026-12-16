@@ -18,6 +18,7 @@ import (
 	"github.com/XelaJr/WhatsCLI/internal/model"
 	"github.com/XelaJr/WhatsCLI/internal/service"
 	"github.com/XelaJr/WhatsCLI/internal/tui"
+	"github.com/XelaJr/WhatsCLI/internal/update"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/term"
@@ -38,6 +39,9 @@ func RunMain(args []string, version func() string) int {
 	if err != nil {
 		return p.fail(err)
 	}
+	if o.cmd != "update" {
+		update.RemoveReplaced()
+	}
 	switch o.cmd {
 	case "status", "chats", "messages", "search", "send", "version", "help", "license":
 		// A sync or confirmed send may import an entire history.
@@ -47,7 +51,7 @@ func RunMain(args []string, version func() string) int {
 	}
 	switch o.cmd {
 	case "help":
-		if err = p.emit(usage); err != nil {
+		if err = p.emit(o.helpText()); err != nil {
 			return 1
 		}
 		return 0
@@ -122,7 +126,7 @@ func (o options) execute(ctx context.Context, version func() string, in io.Reade
 	var request model.SendRequest
 	switch o.cmd {
 	case "help":
-		return usage, nil
+		return o.helpText(), nil
 	case "version":
 		return version(), nil
 	case "license":
@@ -132,6 +136,8 @@ func (o options) execute(ctx context.Context, version func() string, in io.Reade
 			return nil, err
 		}
 		return "Datos locales eliminados. Revisa los dispositivos vinculados en el móvil.", nil
+	case "update":
+		return o.update(ctx, version(), stderr, prompt())
 	case "send":
 		request, err = o.readSend(ctx, in)
 		if err != nil {

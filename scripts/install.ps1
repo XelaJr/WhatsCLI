@@ -272,6 +272,10 @@ try {
     Write-Host ''
     Write-Host 'Prueba la demo con:  whatscli --demo'
     Write-Host 'O inicia tu cuenta:  whatscli'
+    # Las versiones fijadas con -Version pueden no incluir el comando.
+    if ((& $target --help | Out-String) -match 'update --check') {
+        Write-Host 'Para actualizar:     whatscli update'
+    }
     if (-not $NoPath) {
         Write-Host 'Si tenias otra terminal abierta, vuelve a abrirla para recoger el nuevo PATH.'
     }

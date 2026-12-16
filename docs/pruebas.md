@@ -49,6 +49,25 @@ go test ./internal/tui -run '^$' -fuzz '^FuzzDecodePreview$' -fuzztime=30s
 go test -race -shuffle=on -count=3 ./...
 ```
 
+### Actualización
+
+Las pruebas automáticas de `whatscli update` usan un servidor local con publicaciones ficticias. Una copia del ejecutable de pruebas se sustituye mientras se ejecuta. También se comprueban las descargas interrumpidas o alteradas, los paquetes no válidos, el fallo de arranque, la falta de permisos y dos actualizaciones simultáneas. Con el perfil ocupado, `--check` debe funcionar y la instalación debe devolver `busy` sin sustituir el ejecutable.
+
+Para probar una publicación real en Linux o macOS, compila el código actual con un número antiguo y usa un perfil temporal. El número simulado permite probar el cambio de versión aunque la v0.2.0 original carezca del comando.
+
+```sh
+(
+  set -eu
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  export WHATSCLI_HOME="$tmp/perfil"
+  go build -ldflags "-X main.version=0.2.0" -o "$tmp/whatscli" ./cmd/whatscli
+  "$tmp/whatscli" update --check
+  "$tmp/whatscli" --update
+  "$tmp/whatscli" --version
+)
+```
+
 ### Fotos, stickers y foco
 
 1. Ejecuta `whatscli --demo`, abre el chat de Clara y escribe un borrador. Al empezar se ven las etiquetas de foto y sticker.

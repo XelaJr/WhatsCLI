@@ -44,6 +44,16 @@ La ejecución normal no abre un puerto de escucha. `--share` y `serve` habilitan
 
 Un servidor MCP se comunica por entrada y salida estándar. Autoriza el mínimo de chats, limita el acceso a la consola y configura la aprobación de envíos en el cliente. Los servicios externos que reciban resultados de las herramientas podrán ver el contenido entregado. Revisa su política de datos. Consulta la [guía de agentes](docs/agentes.md).
 
+## Actualizaciones
+
+WhatsCLI solo busca versiones nuevas cuando ejecutas `whatscli update` o `whatscli --update`. No envía datos de uso. La consulta con `--check` no bloquea el perfil ni modifica archivos. Si hay una versión que instalar y el perfil seleccionado ya existe, el actualizador reserva su bloqueo antes de descargar el paquete. Si otro proceso lo está usando, se detiene. No abre la base cifrada ni necesita la clave.
+
+El comando descarga por HTTPS el paquete de tu sistema y la lista `checksums.txt` de la misma publicación en GitHub. Comprueba la suma SHA-256, extrae únicamente el ejecutable y lo arranca con `--version` antes de sustituir el instalado. Si una comprobación falla, la versión instalada no cambia.
+
+La suma detecta descargas dañadas, incompletas o alteradas en tránsito. Tanto la suma como el paquete proceden de la misma publicación. No hay una firma digital independiente. También puedes compilar las fuentes de esa versión.
+
+En Linux y macOS el cambio de ejecutable se hace mediante un renombrado atómico. En Windows, WhatsCLI mueve el anterior a un nombre reservado como `whatscli.exe.whatscli-update-123456.old` e intenta restaurarlo si falla el segundo paso. Si Windows aún lo está usando al terminar la instalación, WhatsCLI intenta eliminarlo en el siguiente inicio. Los archivos de copia de seguridad como `whatscli.exe.old` se conservan.
+
 ## Recuperación y borrado
 
 | Situación | Acción |

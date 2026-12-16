@@ -129,3 +129,11 @@ Cada comando con `--json` escribe un único objeto en stdout. El campo `v` ident
 - `send` requiere `--stdin`. Admite hasta 16 KiB de texto UTF-8. La CLI normaliza CRLF y elimina un salto final. Añade `--reply-to ID_MENSAJE` para citar un mensaje del mismo chat. Sin `--confirm` se comprueba el destinatario local y se devuelve `dry_run: true`. La vista previa no comprueba permisos remotos ni reserva una clave.
 - Las claves admiten de 1 a 128 caracteres ASCII entre letras, dígitos, punto, dos puntos, guion y guion bajo. `sent` significa que el servidor confirmó el envío. `delivered` y `read` dependen de los recibos que lleguen.
 - Ante `send_unknown`, una desconexión o una salida abrupta, verifica primero el historial y conserva la clave. `conflict` indica reutilización incompatible o que el mensaje original ya no se puede recuperar. La protección contra duplicados se guarda en el perfil local, no se comparte entre perfiles ni sobrevive a su eliminación.
+
+### Actualizar el ejecutable
+
+`whatscli update --check --json` devuelve en `data` la versión instalada (`installed`), la última estable (`version`), el enlace a la publicación (`url`) y dos indicadores. `available` es verdadero si hay una versión más reciente o el ejecutable local carece de una versión comparable. `updated` es falso durante una consulta. La consulta no modifica archivos y puede ejecutarse con el perfil abierto.
+
+`whatscli --update --json` instala la última estable. No retrocede automáticamente. Para elegir una versión concreta usa `whatscli update --version v0.2.3 --json` sin `--check`. Tras sustituir el ejecutable, `installed` conserva la versión previa, `version` indica la nueva, `updated` vale `true`, `available` vale `false` y `path` contiene la ruta del ejecutable.
+
+Si el perfil o el ejecutable están ocupados, la instalación devuelve `busy` con salida 4. Cierra las demás sesiones o espera a que termine la otra actualización. Los fallos de red devuelven `network` con salida 4 y los permisos insuficientes, `forbidden` con salida 5. `not_found`, `verification` y `update` tienen salida 1. Si la verificación falla, se mantiene la versión instalada.

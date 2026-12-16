@@ -276,3 +276,47 @@ func TestOfflineSession(t *testing.T) {
 		t.Fatal("forget left profile files")
 	}
 }
+
+func TestLockForUpdate(t *testing.T) {
+	dir, err := privatefs.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	profile := filepath.Join(dir, "demo")
+	t.Setenv("WHATSCLI_HOME", profile)
+	if p, err := LockForUpdate(""); p != nil || err != nil {
+		t.Fatalf("missing profile: %v %v", p, err)
+	}
+	if _, err := os.Stat(profile); !os.IsNotExist(err) {
+		t.Fatal("update created a profile")
+	}
+	host, err := Open(t.Context(), Options{Dir: dir, Demo: true, Share: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	if _, err = LockForUpdate(profile); !errors.Is(err, vault.ErrBusy) {
+		t.Fatalf("session was not detected: %v", err)
+	}
+	if _, err = host.API.Status(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err = host.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := LockForUpdate("")
+	if err != nil || p == nil {
+		t.Fatal("could not reserve the profile", err)
+	}
+	defer p.Close()
+	if _, err := LockForUpdate(profile); !errors.Is(err, vault.ErrBusy) {
+		t.Fatal("another updater could acquire the profile", err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(profile); err != nil || len(files) != 0 {
+		t.Fatal("update left files in the profile", files, err)
+	}
+}
