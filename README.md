@@ -32,7 +32,7 @@ Instala el binario nativo en `%LOCALAPPDATA%\Programs\WhatsCLI\whatscli.exe` y a
 
 ## Empezar
 
-**Si vienes de v0.1.0**, cierra las demás instancias de WhatsCLI antes de abrir tu perfil con esta versión. La primera apertura actualiza la base cifrada y conserva el historial. Después de la actualización, v0.1.0 ya no podrá abrir ese perfil. Puedes probar `whatscli --demo` sin modificarlo.
+**Si vienes de v0.2.1 o anterior**, cierra las demás instancias de WhatsCLI antes de abrir tu perfil con v0.2.2 o posterior. La primera apertura actualiza la base cifrada y conserva el historial. Después, las versiones anteriores a v0.2.2 ya no podrán abrir ese perfil. Puedes probar `whatscli --demo` sin modificarlo.
 
 Si ya tienes el ejecutable, abre una terminal y prueba la demo. En Windows puedes usar PowerShell o CMD dentro de Windows Terminal. Si estás en la carpeta del ejecutable y aún no está instalado, usa `.\whatscli.exe --demo`. Las conversaciones son ficticias, los envíos se simulan y los datos de la demo se descartan al cerrar.
 
