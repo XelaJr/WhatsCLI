@@ -7,6 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/gdamore/tcell/v2 v2.13.10
+	github.com/jezek/xgb v1.1.1
 	github.com/mattn/go-sixel v0.0.14
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/omnilium/go-sqlcipher v0.3.0
@@ -37,7 +38,6 @@ require (
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/jezek/xgb v1.1.1 // indirect
 	github.com/lucasb-eyer/go-colorful v1.3.0 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
