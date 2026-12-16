@@ -51,15 +51,21 @@ go test -race -shuffle=on -count=3 ./...
 
 ### Actualización
 
-Las pruebas de `whatscli update` no contactan con GitHub. Un servidor local publica versiones ficticias con sus sumas. Una copia del binario de pruebas se sustituye a sí misma mientras se ejecuta, que es el caso que más cambia entre Unix y Windows. También se prueban descargas cortadas, detenidas o alteradas, paquetes sin ejecutable, ejecutables que no arrancan y carpetas sin permiso de escritura. En todos esos casos el ejecutable instalado debe quedar intacto y sin archivos temporales a su lado.
+Las pruebas automáticas de `whatscli update` usan un servidor local con publicaciones ficticias. Una copia del ejecutable de pruebas se sustituye mientras se ejecuta. También se comprueban las descargas interrumpidas o alteradas, los paquetes no válidos, el fallo de arranque, la falta de permisos y dos actualizaciones simultáneas. Con el perfil ocupado, `--check` debe funcionar y la instalación debe devolver `busy` sin sustituir el ejecutable.
 
-Para probarlo con una versión publicada, compila una copia con un número antiguo en una carpeta temporal y actualízala. Tu instalación no cambia.
+Para probar una publicación real en Linux o macOS, compila el código actual con un número antiguo y usa un perfil temporal. El número simulado permite probar el cambio de versión aunque la v0.2.0 original carezca del comando.
 
 ```sh
-go build -ldflags "-X main.version=0.2.0" -o /tmp/prueba/whatscli ./cmd/whatscli
-/tmp/prueba/whatscli update --check
-/tmp/prueba/whatscli update
-/tmp/prueba/whatscli --version
+(
+  set -eu
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  export WHATSCLI_HOME="$tmp/perfil"
+  go build -ldflags "-X main.version=0.2.0" -o "$tmp/whatscli" ./cmd/whatscli
+  "$tmp/whatscli" update --check
+  "$tmp/whatscli" --update
+  "$tmp/whatscli" --version
+)
 ```
 
 ### Fotos, stickers y foco

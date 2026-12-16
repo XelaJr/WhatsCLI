@@ -31,19 +31,19 @@ Instala el binario nativo en `%LOCALAPPDATA%\Programs\WhatsCLI\whatscli.exe` y a
 
 ### Actualizar
 
+**Si tienes la v0.2.2 o una anterior**, cierra WhatsCLI y repite el [comando de instalación de tu sistema](#instalación-rápida). Esas versiones aún no incluyen el actualizador. Comprueba qué versión tienes con `whatscli --version`.
+
+Una vez instalado el actualizador, cierra las demás sesiones de WhatsCLI y ejecuta el siguiente comando.
+
 ```sh
-whatscli update
+whatscli --update
 ```
 
-WhatsCLI descarga la última versión estable para tu sistema, comprueba su suma SHA-256 y arranca el ejecutable nuevo para verificarlo. Solo entonces sustituye el instalado, en la misma carpeta. Si algo falla, la versión que tenías sigue en su sitio. El perfil y el historial no cambian.
+También puedes escribir `whatscli update`. WhatsCLI consulta la última versión estable y solo descarga el paquete si hay una más reciente. Verifica la suma SHA-256 y comprueba que el ejecutable arranca y devuelve la versión esperada antes de sustituir el anterior en su misma carpeta. El actualizador no abre el historial ni pide la clave del perfil.
 
-No hace falta cerrar la interfaz. Una sesión abierta sigue con la versión anterior hasta que la cierres y la vuelvas a abrir.
-
-- `whatscli update --check` indica si hay una versión nueva, sin instalarla.
-- `whatscli update 0.2.1` instala una versión concreta, que puede ser anterior o preliminar.
-- WhatsCLI no busca actualizaciones por su cuenta. Solo contacta con GitHub cuando ejecutas este comando.
-- Si el ejecutable está en una carpeta del sistema, repite el comando con `sudo` o desde una terminal de administrador.
-- Si tu versión responde que el comando no es válido, todavía no incluye `update`. Cierra todas las instancias de WhatsCLI y vuelve a ejecutar el comando de instalación. Comprueba el resultado con `whatscli --version`.
+- `whatscli update --check` consulta si hay una versión nueva sin instalar nada. Puedes usarlo con la interfaz abierta.
+- `whatscli update --version v0.2.3` elige una versión concreta. También admite versiones preliminares y anteriores. Antes de volver atrás, comprueba que esa versión pueda abrir tu perfil.
+- `whatscli update --help` muestra todas las opciones. WhatsCLI solo busca actualizaciones cuando se lo pides.
 
 ## Empezar
 

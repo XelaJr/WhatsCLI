@@ -46,13 +46,13 @@ Un servidor MCP se comunica por entrada y salida estándar. Autoriza el mínimo 
 
 ## Actualizaciones
 
-WhatsCLI no busca versiones nuevas por su cuenta ni envía datos de uso. `whatscli update` solo se conecta a GitHub cuando lo ejecutas. No abre la base cifrada ni necesita la clave. Al terminar consulta si el perfil está bloqueado por otro proceso, para avisarte de una sesión que sigue con la versión anterior.
+WhatsCLI solo busca versiones nuevas cuando ejecutas `whatscli update` o `whatscli --update`. No envía datos de uso. La consulta con `--check` no bloquea el perfil ni modifica archivos. Si hay una versión que instalar y el perfil seleccionado ya existe, el actualizador reserva su bloqueo antes de descargar el paquete. Si otro proceso lo está usando, se detiene. No abre la base cifrada ni necesita la clave.
 
-El comando descarga por HTTPS el paquete de tu sistema y la lista `checksums.txt` de la misma publicación. Comprueba la suma SHA-256, extrae únicamente el ejecutable y lo arranca una vez con `--version` antes de sustituir el instalado. Si una comprobación falla, la versión instalada no cambia.
+El comando descarga por HTTPS el paquete de tu sistema y la lista `checksums.txt` de la misma publicación en GitHub. Comprueba la suma SHA-256, extrae únicamente el ejecutable y lo arranca con `--version` antes de sustituir el instalado. Si una comprobación falla, la versión instalada no cambia.
 
-La suma detecta descargas dañadas, incompletas o alteradas en tránsito. No es una firma, porque procede del mismo origen que el binario, igual que en los instaladores. Para depender solo del código, compila las fuentes de esa versión.
+La suma detecta descargas dañadas, incompletas o alteradas en tránsito. Tanto la suma como el paquete proceden de la misma publicación. No hay una firma digital independiente. También puedes compilar las fuentes de esa versión.
 
-En Windows no se puede borrar un ejecutable en uso. El anterior queda oculto como `whatscli.exe.old` junto al nuevo y WhatsCLI lo elimina al abrir la interfaz o en la siguiente actualización, cuando ningún proceso lo esté usando.
+En Linux y macOS el cambio de ejecutable se hace mediante un renombrado atómico. En Windows, WhatsCLI mueve el anterior a un nombre reservado como `whatscli.exe.whatscli-update-123456.old` e intenta restaurarlo si falla el segundo paso. Si Windows aún lo está usando al terminar la instalación, WhatsCLI intenta eliminarlo en el siguiente inicio. Los archivos de copia de seguridad como `whatscli.exe.old` se conservan.
 
 ## Recuperación y borrado
 

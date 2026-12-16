@@ -336,6 +336,9 @@ func describe(err error) (failure, int) {
 	if errors.As(err, &failed) {
 		f := failure{"update", safe(failed.Error())}
 		switch failed.Kind {
+		case update.Busy:
+			f.Code = "busy"
+			return f, 4
 		case update.Network:
 			f.Code = "network"
 			return f, 4
@@ -352,6 +355,8 @@ func describe(err error) (failure, int) {
 	switch {
 	case errors.Is(err, vault.ErrEmpty):
 		return failure{"unlinked", vault.ErrEmpty.Error()}, 3
+	case errors.Is(err, errUpdateBusy):
+		return failure{"busy", errUpdateBusy.Error()}, 4
 	case errors.Is(err, vault.ErrBusy):
 		return failure{"busy", vault.ErrBusy.Error()}, 4
 	case errors.Is(err, errShareSend):

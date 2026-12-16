@@ -297,19 +297,25 @@ func Forget(dir string) error {
 	return p.Erase()
 }
 
-// Busy reports whether another process holds the profile. It neither reads
-// the session nor leaves anything behind.
-func Busy(dir string) bool {
+// LockForUpdate reserves an existing profile without unlocking the vault
+// or opening its database. There is nothing to reserve on a fresh install.
+// The caller closes a non-nil profile after replacing the executable.
+func LockForUpdate(dir string) (*vault.Profile, error) {
 	dir, err := (Options{Dir: dir}).dataDir()
 	if err != nil {
-		return false
+		return nil, err
 	}
 	p, err := vault.Open(dir, false)
-	if err != nil {
-		return false
+	if errors.Is(err, vault.ErrEmpty) {
+		return nil, nil
 	}
-	defer p.Close()
-	return errors.Is(p.Lock(), vault.ErrBusy)
+	if err != nil {
+		return nil, err
+	}
+	if err = p.Lock(); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 func (s *Session) Close() error {

@@ -6,12 +6,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
-	"path"
 	"strings"
 )
 
 // extract copies the executable out of a release archive. Only a regular
-// file at the root of the archive is accepted, and nothing else is read.
+// file at the root of the archive is copied to disk.
 func extract(archive []byte, windows bool, dst io.Writer) error {
 	var src io.Reader
 	if windows {
@@ -21,6 +20,9 @@ func extract(archive []byte, windows bool, dst io.Writer) error {
 		}
 		for _, f := range files.File {
 			if entry(f.Name) == "whatscli.exe" && f.Mode().IsRegular() {
+				if f.UncompressedSize64 > maxBinary {
+					return errArchive
+				}
 				body, err := f.Open()
 				if err != nil {
 					return errArchive
@@ -35,13 +37,18 @@ func extract(archive []byte, windows bool, dst io.Writer) error {
 		if err != nil {
 			return errArchive
 		}
-		files := tar.NewReader(unpacked)
+		defer unpacked.Close()
+		// Bound decompression even when other entries precede the binary.
+		files := tar.NewReader(io.LimitReader(unpacked, maxBinary+maxArchive))
 		for src == nil {
 			header, err := files.Next()
 			if err != nil {
 				return errArchive
 			}
 			if entry(header.Name) == "whatscli" && header.Typeflag == tar.TypeReg {
+				if header.Size > maxBinary {
+					return errArchive
+				}
 				src = files
 			}
 		}
@@ -57,5 +64,5 @@ func extract(archive []byte, windows bool, dst io.Writer) error {
 }
 
 func entry(name string) string {
-	return path.Clean(strings.ReplaceAll(name, `\`, "/"))
+	return strings.TrimPrefix(strings.ReplaceAll(name, `\`, "/"), "./")
 }

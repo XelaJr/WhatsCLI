@@ -42,6 +42,7 @@ const (
 	Corrupt                 // the download failed a check
 	Denied                  // the executable's directory is not writable
 	Failed                  // the executable could not be replaced
+	Busy                    // another update holds or changed this executable
 )
 
 // Error carries a curated message. It never includes text received from
@@ -60,9 +61,12 @@ var (
 	errUnavailable = &Error{Network, "GitHub no devolvió la respuesta esperada, vuelve a intentarlo en unos minutos"}
 	errNoReleases  = &Error{Missing, "todavía no hay ninguna versión publicada"}
 	errChecksum    = &Error{Corrupt, "la descarga no coincide con la suma SHA-256 publicada, la versión instalada no ha cambiado"}
+	errManifest    = &Error{Corrupt, "la lista de sumas SHA-256 publicada no es válida, la versión instalada no ha cambiado"}
 	errArchive     = &Error{Corrupt, "el paquete descargado no contiene el ejecutable esperado, la versión instalada no ha cambiado"}
 	errProbe       = &Error{Corrupt, "el ejecutable descargado no superó la comprobación de arranque, la versión instalada no ha cambiado"}
 	errLocate      = &Error{Failed, "no se pudo localizar el ejecutable de whatscli"}
+	errUpdating    = &Error{Busy, "ya hay otra actualización en curso, espera a que termine"}
+	errChanged     = &Error{Busy, "el ejecutable cambió durante la actualización, comprueba la versión con whatscli --version"}
 
 	// errAbsent is an HTTP 404. Its meaning depends on the request.
 	errAbsent = errors.New("not found")
@@ -126,6 +130,9 @@ func (u *Updater) Latest(ctx context.Context) (Release, error) {
 			tag, err = fallback, apiErr
 		}
 	}
+	if ctx.Err() != nil {
+		return Release{}, ctx.Err()
+	}
 	if err != nil {
 		return Release{}, err
 	}
@@ -143,14 +150,19 @@ func (u *Updater) latestPage(ctx context.Context) (string, error) {
 		return "", err
 	}
 	resp.Body.Close()
-	path := strings.TrimSuffix(resp.Request.URL.Path, "/")
-	if resp.StatusCode != http.StatusOK {
+	// The Location header already identifies the release. Loading its
+	// HTML page would add a second round-trip to every check.
+	location, err := resp.Location()
+	if err != nil || resp.StatusCode < 300 || resp.StatusCode >= 400 ||
+		location.Host != resp.Request.URL.Host || location.Scheme != resp.Request.URL.Scheme {
 		return "", errUnavailable
 	}
-	if i := strings.LastIndex(path, "/releases/tag/"); i >= 0 {
-		return path[i+len("/releases/tag/"):], nil
+	path := strings.TrimSuffix(location.Path, "/")
+	base := "/" + u.Repo + "/releases"
+	if tag, ok := strings.CutPrefix(path, base+"/tag/"); ok {
+		return tag, nil
 	}
-	if strings.HasSuffix(path, "/releases") {
+	if path == base {
 		return "", errNoReleases
 	}
 	return "", errUnavailable
@@ -173,12 +185,46 @@ func (u *Updater) latestAPI(ctx context.Context) (string, error) {
 	return release.Tag, nil
 }
 
+// Read identity from an open handle. On Windows, os.Stat may defer the
+// file ID lookup until SameFile, by which point the name can be reused.
+func binaryInfo(path string) (os.FileInfo, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return file.Stat()
+}
+
+// Check the directory entry itself, without following a replacement symlink.
+func sameFile(path string, original os.FileInfo) bool {
+	current, err := os.Lstat(path)
+	return err == nil && current.Mode().IsRegular() && os.SameFile(original, current)
+}
+
 // Install downloads r, verifies it and puts it in place of target. The
 // progress callback receives the bytes of the archive read so far and its
 // size, or -1 if the server did not announce one. Both are equal once the
 // download is complete and the checks begin.
 func (u *Updater) Install(ctx context.Context, r Release, target string, progress func(done, total int64)) error {
 	dir := filepath.Dir(target)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	original, err := binaryInfo(target)
+	if err != nil || !original.Mode().IsRegular() {
+		return errLocate
+	}
+	lock, err := lockExecutable(target)
+	if err != nil {
+		if err == errUpdating {
+			return err
+		}
+		return fileError(err, dir)
+	}
+	defer lock.Close()
+	tidy(target, true)
+
 	base := u.Web + "/" + u.Repo + "/releases/download/v" + r.Name + "/"
 	archive := "whatscli_" + r.Name + "_" + u.OS + "_" + u.Arch + ".tar.gz"
 	if u.OS == "windows" {
@@ -191,9 +237,12 @@ func (u *Updater) Install(ctx context.Context, r Release, target string, progres
 	if err != nil {
 		return err
 	}
-	want, ok := checksum(sums, archive)
-	if !ok {
+	want, err := checksum(sums, archive)
+	if err == errAbsent {
 		return &Error{Missing, fmt.Sprintf("la versión %s no incluye un ejecutable para %s/%s, compila el código fuente en este equipo", r.Name, u.OS, u.Arch)}
+	}
+	if err != nil {
+		return err
 	}
 
 	// Fail on a read-only directory before the long download.
@@ -202,8 +251,17 @@ func (u *Updater) Install(ctx context.Context, r Release, target string, progres
 		return fileError(err, dir)
 	}
 	path := staged.Name()
-	defer os.Remove(path)
-	defer staged.Close()
+	created, err := staged.Stat()
+	if err != nil {
+		staged.Close()
+		return fileError(err, dir)
+	}
+	defer func() {
+		staged.Close()
+		if sameFile(path, created) {
+			_ = os.Remove(path)
+		}
+	}()
 
 	data, err := u.get(ctx, base+archive, maxArchive, progress)
 	if err == errAbsent {
@@ -224,16 +282,23 @@ func (u *Updater) Install(ctx context.Context, r Release, target string, progres
 	} else if err != nil {
 		return err
 	}
-	if err = staged.Sync(); err == nil {
-		err = staged.Close()
+	candidate, err := staged.Stat()
+	if err != nil {
+		return fileError(err, dir)
+	}
+	if err = staged.Chmod(0700); err == nil {
+		err = staged.Sync()
 	}
 	if err == nil {
-		err = prepare(path, target)
+		err = staged.Close()
 	}
 	if err != nil {
 		return fileError(err, dir)
 	}
 
+	if !sameFile(path, candidate) {
+		return errProbe
+	}
 	got, err := u.Probe(ctx, path)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -241,7 +306,13 @@ func (u *Updater) Install(ctx context.Context, r Release, target string, progres
 	if err != nil || got != r.Name {
 		return errProbe
 	}
-	if err = replace(path, target); err != nil {
+	if !sameFile(target, original) {
+		return errChanged
+	}
+	if checked, err := os.Lstat(path); err != nil || !checked.Mode().IsRegular() || !os.SameFile(candidate, checked) || candidate.Size() != checked.Size() {
+		return errProbe
+	}
+	if err = replace(path, target, original); err != nil {
 		var known *Error
 		if errors.As(err, &known) {
 			return err
@@ -263,22 +334,32 @@ func Executable() (string, error) {
 	return path, nil
 }
 
-// Tidy removes what an interrupted or earlier update left beside target.
-// A file that another update may still be writing is kept.
-func Tidy(target string) {
+// Match only the numeric suffix generated by CreateTemp. A user's
+// backup, symlink or directory must never be treated as a staging file.
+func stageName(name string) bool {
+	id, ok := strings.CutPrefix(name, stagePrefix)
+	return ok && len(id) <= 10 && numeric(id)
+}
+
+func tidy(target string, stale bool) {
 	dir := filepath.Dir(target)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
+	base := filepath.Base(target)
 	for _, entry := range entries {
 		name := entry.Name()
-		if replaced(filepath.Base(target), name) {
-			os.Remove(filepath.Join(dir, name))
-		} else if strings.HasPrefix(name, stagePrefix) {
-			if fi, err := entry.Info(); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Hour {
-				os.Remove(filepath.Join(dir, name))
-			}
+		if strings.EqualFold(name, base) || !entry.Type().IsRegular() {
+			continue
+		}
+		parked := replaced(base, name)
+		if !parked && !(stale && stageName(strings.TrimSuffix(name, ".exe"))) {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() && (parked || time.Since(info.ModTime()) > time.Hour) {
+			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
 }
@@ -298,15 +379,28 @@ func fileError(err error, dir string) error {
 	return &Error{Failed, fmt.Sprintf("no se pudo sustituir el ejecutable en %s, la versión instalada no ha cambiado", dir)}
 }
 
-func checksum(list []byte, name string) (sum [sha256.Size]byte, ok bool) {
+func checksum(list []byte, name string) (sum [sha256.Size]byte, err error) {
+	found := false
 	for line := range strings.Lines(string(list)) {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == name && len(fields[0]) == hex.EncodedLen(len(sum)) {
-			_, err := hex.Decode(sum[:], []byte(fields[0]))
-			return sum, err == nil
+		if len(fields) == 0 {
+			continue
 		}
+		if len(fields) != 2 || len(fields[0]) != hex.EncodedLen(len(sum)) {
+			return sum, errManifest
+		}
+		if strings.TrimPrefix(fields[1], "*") != name {
+			continue
+		}
+		if _, err := hex.Decode(sum[:], []byte(fields[0])); found || err != nil {
+			return sum, errManifest
+		}
+		found = true
 	}
-	return sum, false
+	if !found {
+		return sum, errAbsent
+	}
+	return sum, nil
 }
 
 func (u *Updater) do(ctx context.Context, method, url string) (*http.Response, error) {
@@ -317,7 +411,12 @@ func (u *Updater) do(ctx context.Context, method, url string) (*http.Response, e
 	req.Header.Set("User-Agent", "WhatsCLI")
 	client := *u.Client
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 5 || via[0].URL.Scheme == "https" && next.URL.Scheme != "https" {
+		if method == http.MethodHead {
+			return http.ErrUseLastResponse
+		}
+		// Release assets use a signed URL on GitHub's download hosts.
+		if len(via) >= 5 || next.URL.Scheme != req.URL.Scheme || next.URL.User != nil ||
+			(next.URL.Host != req.URL.Host && !strings.HasSuffix(next.URL.Hostname(), ".githubusercontent.com")) {
 			return errors.New("redirect refused")
 		}
 		return nil

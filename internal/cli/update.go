@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -11,13 +12,13 @@ import (
 
 	"github.com/XelaJr/WhatsCLI/internal/app"
 	"github.com/XelaJr/WhatsCLI/internal/update"
+	"github.com/XelaJr/WhatsCLI/internal/vault"
 )
 
 // Replaced in tests, which never contact GitHub or touch the test binary.
 var (
-	newUpdater  = update.New
-	executable  = update.Executable
-	sessionOpen = app.Busy
+	newUpdater = update.New
+	executable = update.Executable
 )
 
 type updateResult struct {
@@ -27,14 +28,13 @@ type updateResult struct {
 	Updated   bool   `json:"updated"`
 	Path      string `json:"path,omitempty"`
 	URL       string `json:"url"`
-	Restart   bool   `json:"restart,omitempty"`
 	// How Version ranks against Installed, when both can be compared.
 	known, pinned bool
 	order         int
 }
 
 // update looks for a release and, unless only a check was requested,
-// installs it over the running executable. It never opens the profile.
+// installs it over the running executable. It never unlocks the profile.
 func (o options) update(ctx context.Context, installed string, stderr io.Writer, interactive bool) (any, error) {
 	if o.check || o.timeoutSet {
 		var cancel context.CancelFunc
@@ -68,11 +68,21 @@ func (o options) update(ctx context.Context, installed string, stderr io.Writer,
 		return r, nil
 	}
 
+	profile, err := app.LockForUpdate(o.dir)
+	if errors.Is(err, vault.ErrBusy) {
+		return nil, errUpdateBusy
+	}
+	if err != nil {
+		return nil, err
+	}
+	if profile != nil {
+		defer profile.Close()
+	}
+
 	target, err := executable()
 	if err != nil {
 		return nil, err
 	}
-	update.Tidy(target)
 	label := "Descargando WhatsCLI " + release.Name
 	status.show(label + "…")
 	err = u.Install(ctx, release, target, func(done, total int64) {
@@ -86,7 +96,6 @@ func (o options) update(ctx context.Context, installed string, stderr io.Writer,
 		return nil, err
 	}
 	r.Updated, r.Available, r.Path = true, false, target
-	r.Restart = sessionOpen(o.dir)
 	return r, nil
 }
 
@@ -97,9 +106,6 @@ func (r updateResult) write(b *strings.Builder) {
 		fmt.Fprintf(b, "WhatsCLI actualizado · %s → %s\n", installed, r.Version)
 		if r.known && r.order < 0 {
 			b.WriteString("Es una versión anterior. Puede que no abra un perfil que ya se usó con una posterior.\n")
-		}
-		if r.Restart {
-			b.WriteString("Hay una sesión abierta con la versión anterior. Ciérrala y vuelve a abrirla para usar la nueva.\n")
 		}
 		fmt.Fprintf(b, "Novedades en %s\n", r.URL)
 	case r.Available && !r.known:

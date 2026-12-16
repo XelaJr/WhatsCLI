@@ -1,0 +1,32 @@
+name: Self-update
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/update.yml'
+      - 'internal/update/**'
+      - 'internal/testutil/releases.go'
+      - 'internal/cli/update*.go'
+      - 'go.mod'
+      - 'go.sum'
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: Replace a running executable (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test -mod=readonly -count=1 ./internal/update

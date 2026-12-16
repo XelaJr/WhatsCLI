@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/XelaJr/WhatsCLI/internal/app"
 	"github.com/XelaJr/WhatsCLI/internal/testutil"
 	"github.com/XelaJr/WhatsCLI/internal/update"
+	"github.com/XelaJr/WhatsCLI/internal/vault"
 )
 
 // releases points the command at a synthetic repository and at a stand-in
@@ -29,8 +32,9 @@ func releases(t *testing.T, latest string, versions ...string) string {
 	if err := os.WriteFile(target, []byte("installed"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	u, e, s := newUpdater, executable, sessionOpen
-	t.Cleanup(func() { newUpdater, executable, sessionOpen = u, e, s })
+	t.Setenv("WHATSCLI_HOME", filepath.Join(t.TempDir(), "no-profile"))
+	u, e := newUpdater, executable
+	t.Cleanup(func() { newUpdater, executable = u, e })
 	newUpdater = func() *update.Updater {
 		u := update.New()
 		u.Web, u.API, u.Repo, u.OS, u.Arch = server.URL, server.URL, testutil.ReleaseRepo, "linux", "amd64"
@@ -41,7 +45,6 @@ func releases(t *testing.T, latest string, versions ...string) string {
 		return u
 	}
 	executable = func() (string, error) { return target, nil }
-	sessionOpen = func(string) bool { return false }
 	return target
 }
 
@@ -90,6 +93,9 @@ func TestUpdateArguments(t *testing.T) {
 		{args: []string{"update", "--check"}, check: true},
 		{args: []string{"--update", "--check", "--json", "--timeout", "5s"}, check: true},
 		{args: []string{"update", "0.2.1"}, release: "0.2.1"},
+		{args: []string{"update", "--version", "v0.2.1"}, release: "v0.2.1"},
+		{args: []string{"--update", "--version", "0.2.1"}, release: "0.2.1"},
+		{args: []string{"--json", "update", "--version=0.2.1"}, release: "0.2.1"},
 		{args: []string{"update", "v0.3.0-rc.1"}, release: "v0.3.0-rc.1"},
 		{args: []string{"--update", "v0.2.1"}, release: "v0.2.1"},
 		{args: []string{"upgrade", "0.2.1", "--json"}, release: "0.2.1"},
@@ -104,6 +110,11 @@ func TestUpdateArguments(t *testing.T) {
 		want error
 	}{
 		{[]string{"update", "banana"}, errRelease},
+		{[]string{"update", "--version", "banana"}, errRelease},
+		{[]string{"update", "--version="}, errRelease},
+		{[]string{"update", "--version=0.2.2", "0.2.3"}, errUsage},
+		{[]string{"update", "--version=v0.2.1", "--check"}, errUsage},
+		{[]string{"--version=v0.2.1"}, errUsage},
 		{[]string{"update", "1.2"}, errRelease},
 		{[]string{"update", "1.2.3+build"}, errRelease},
 		{[]string{"update", "../../etc"}, errRelease},
@@ -138,6 +149,18 @@ func TestUpdateArguments(t *testing.T) {
 	}
 }
 
+func TestUpdateHelp(t *testing.T) {
+	for _, args := range [][]string{{"update", "--help"}, {"--update", "-h"}, {"help", "update"}} {
+		out, diag := updating(t, "1.0.0", true, 0, args...)
+		if out != updateUsage || !strings.Contains(out, "update --version") || diag != "" {
+			t.Errorf("%v: %q %q", args, out, diag)
+		}
+	}
+	if out, _ := updating(t, "1.0.0", true, 0, "--help"); out != usage {
+		t.Fatal("expected general help")
+	}
+}
+
 func TestUpdateCheck(t *testing.T) {
 	target := releases(t, "v1.4.0", "1.4.0")
 	page := "/" + testutil.ReleaseRepo + "/releases/tag/v1.4.0"
@@ -154,7 +177,7 @@ func TestUpdateCheck(t *testing.T) {
 	} {
 		r, _ := updateJSON(t, tc.installed, 0, "update", "--check")
 		if r.Installed != tc.installed || r.Version != "1.4.0" || r.Available != tc.available || r.Updated || r.Path != "" ||
-			r.Restart || !strings.HasSuffix(r.URL, page) {
+			!strings.HasSuffix(r.URL, page) {
 			t.Errorf("%s: %+v", tc.installed, r)
 		}
 		out, diag := updating(t, tc.installed, false, 0, "update", "--check")
@@ -189,27 +212,73 @@ func TestUpdateInstalls(t *testing.T) {
 	}
 
 	r, _ := updateJSON(t, "1.3.9", 0, "update")
-	if !r.Updated || r.Available || r.Installed != "1.3.9" || r.Version != "1.4.0" || r.Path != target || r.Restart || read() != "release 1.4.0" {
+	if !r.Updated || r.Available || r.Installed != "1.3.9" || r.Version != "1.4.0" || r.Path != target || read() != "release 1.4.0" {
 		t.Fatalf("%+v %q", r, read())
 	}
 
-	// A pinned version may be older. An open session is pointed out.
-	sessionOpen = func(dir string) bool { return dir == "profile" }
-	out, diag := updating(t, "1.4.0", false, 0, "--data-dir", "profile", "update", "1.2.0")
+	// A pinned version may be older.
+	out, diag := updating(t, "1.4.0", false, 0, "update", "--version", "v1.2.0")
 	want := "WhatsCLI actualizado · 1.4.0 → 1.2.0\n" +
 		"Es una versión anterior. Puede que no abra un perfil que ya se usó con una posterior.\n" +
-		"Hay una sesión abierta con la versión anterior. Ciérrala y vuelve a abrirla para usar la nueva.\n" +
 		"Novedades en "
 	if !strings.HasPrefix(out, want) || diag != "" || read() != "release 1.2.0" {
 		t.Fatalf("%q %q", out, diag)
 	}
-	if r, _ = updateJSON(t, "1.2.0", 0, "--data-dir", "profile", "upgrade"); !r.Updated || !r.Restart || read() != "release 1.4.0" {
+	if r, _ = updateJSON(t, "1.2.0", 0, "upgrade"); !r.Updated || read() != "release 1.4.0" {
 		t.Fatalf("%+v", r)
 	}
 	// A build without a version takes the latest release.
 	os.WriteFile(target, []byte("installed"), 0755)
 	if out, _ = updating(t, "dev", false, 0, "update"); !strings.HasPrefix(out, "WhatsCLI actualizado · dev → 1.4.0\nNovedades en ") {
 		t.Fatal(out)
+	}
+}
+
+func TestUpdateRespectsOpenSession(t *testing.T) {
+	target := releases(t, "v1.4.0", "1.4.0")
+	dir := testutil.PrivateDir(t)
+	owner, err := app.LockForUpdate(dir)
+	if err != nil || owner == nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if r, _ := updateJSON(t, "1.3.9", 0, "--data-dir", dir, "--update", "--check"); !r.Available || r.Updated {
+		t.Fatalf("check with a busy profile: %+v", r)
+	}
+	if _, e := updateJSON(t, "1.3.9", 4, "--data-dir", dir, "update"); e.Code != "busy" || !strings.Contains(e.Message, "Cierra") {
+		t.Fatalf("expected instructions for a busy profile: %+v", e)
+	}
+	if out, diag := updating(t, "1.3.9", false, 4, "--data-dir", dir, "update", "--version=v1.4.0"); out != "" || !strings.Contains(diag, "en uso") {
+		t.Fatalf("pinned update: %q %q", out, diag)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "installed" {
+		t.Fatal("busy profile did not prevent installation", err)
+	}
+	if err := owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The profile stays reserved through the executable check, even
+	// when installation fails. The next attempt can take the lock.
+	base := newUpdater()
+	newUpdater = func() *update.Updater {
+		u := *base
+		u.Probe = func(context.Context, string) (string, error) {
+			if _, err := app.LockForUpdate(dir); !errors.Is(err, vault.ErrBusy) {
+				t.Fatal("profile lock released too early", err)
+			}
+			return "", errors.New("probe failed")
+		}
+		return &u
+	}
+	if _, f := updateJSON(t, "1.3.9", 1, "--data-dir", dir, "update"); f.Code != "verification" {
+		t.Fatal(f)
+	}
+	newUpdater = func() *update.Updater { return base }
+	if r, _ := updateJSON(t, "1.3.9", 0, "--data-dir", dir, "--update"); !r.Updated {
+		t.Fatal("did not install after the session closed")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal("installation changed the profile", files, err)
 	}
 }
 

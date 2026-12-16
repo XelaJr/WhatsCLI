@@ -3,8 +3,8 @@ package update
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,23 +21,48 @@ func readOnly(error) bool { return false }
 
 func elevate() string { return ", abre la terminal como administrador y repite el comando" }
 
-func prepare(string, string) error { return nil }
-
-// Windows does not let a running executable be overwritten or deleted, but
-// it can be renamed. The previous file stays beside the new one until no
-// process uses it, and RemoveReplaced or Tidy delete it later.
-func replace(staged, target string) error {
-	old := target + oldSuffix
-	if err := os.Remove(old); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		// An even older version is still running from that file.
-		old = fmt.Sprintf("%s.%d%s", target, time.Now().UnixNano(), oldSuffix)
+// Holding the executable open could prevent renaming it. Use a separate
+// exclusive handle that Windows cleans up even on abrupt process exit.
+func lockExecutable(target string) (*os.File, error) {
+	path := target + ".whatscli-update.lock"
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
 	}
-	if err := patiently(func() error { return os.Rename(target, old) }); err != nil {
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_TEMPORARY|windows.FILE_FLAG_DELETE_ON_CLOSE|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		return nil, errUpdating
+	}
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// Never overwrite a backup or a file installed by another program.
+func move(from, to string) error {
+	src, err := windows.UTF16PtrFromString(from)
+	if err != nil {
 		return err
 	}
-	if err := patiently(func() error { return os.Rename(staged, target) }); err != nil {
-		if patiently(func() error { return os.Rename(old, target) }) != nil {
-			return &Error{Failed, fmt.Sprintf("la actualización quedó a medias, renombra %s a whatscli.exe o vuelve a ejecutar el instalador", old)}
+	dst, err := windows.UTF16PtrFromString(to)
+	if err != nil {
+		return err
+	}
+	return patiently(func() error { return windows.MoveFile(src, dst) })
+}
+
+// An in-use executable can be renamed, but may not be deleted. Reuse
+// the unique staging suffix and leave user-created .old backups alone.
+func replace(staged, target string, _ os.FileInfo) error {
+	old := target + strings.TrimSuffix(filepath.Base(staged), ".exe") + oldSuffix
+	if err := move(target, old); err != nil {
+		return err
+	}
+	if err := move(staged, target); err != nil {
+		if move(old, target) != nil {
+			return &Error{Failed, fmt.Sprintf("la actualización quedó a medias, recupera el ejecutable anterior de %s o vuelve a ejecutar el instalador", old)}
 		}
 		return err
 	}
@@ -63,14 +88,15 @@ func patiently(rename func() error) (err error) {
 }
 
 func replaced(target, name string) bool {
-	return len(name) > len(target) && strings.EqualFold(name[:len(target)], target) && name[len(target)] == '.' &&
-		strings.HasSuffix(name, oldSuffix)
+	if len(name) <= len(target) || !strings.EqualFold(name[:len(target)], target) {
+		return false
+	}
+	suffix, ok := strings.CutSuffix(name[len(target):], oldSuffix)
+	return ok && stageName(suffix)
 }
 
-// RemoveReplaced deletes the executable that the last update left behind,
-// once no process is running it.
 func RemoveReplaced() {
-	if target, err := os.Executable(); err == nil {
-		os.Remove(target + oldSuffix)
+	if target, err := Executable(); err == nil {
+		tidy(target, false)
 	}
 }

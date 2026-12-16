@@ -39,6 +39,9 @@ func RunMain(args []string, version func() string) int {
 	if err != nil {
 		return p.fail(err)
 	}
+	if o.cmd != "update" {
+		update.RemoveReplaced()
+	}
 	switch o.cmd {
 	case "status", "chats", "messages", "search", "send", "version", "help", "license":
 		// A sync or confirmed send may import an entire history.
@@ -48,7 +51,7 @@ func RunMain(args []string, version func() string) int {
 	}
 	switch o.cmd {
 	case "help":
-		if err = p.emit(usage); err != nil {
+		if err = p.emit(o.helpText()); err != nil {
 			return 1
 		}
 		return 0
@@ -123,7 +126,7 @@ func (o options) execute(ctx context.Context, version func() string, in io.Reade
 	var request model.SendRequest
 	switch o.cmd {
 	case "help":
-		return usage, nil
+		return o.helpText(), nil
 	case "version":
 		return version(), nil
 	case "license":
@@ -186,7 +189,6 @@ func (o options) execute(ctx context.Context, version func() string, in io.Reade
 	}
 	switch o.cmd {
 	case "ui", "login":
-		update.RemoveReplaced()
 		if o.offline || s.Remote {
 			st, err := api.Status(ctx)
 			if err != nil {

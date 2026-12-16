@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,23 +153,40 @@ func TestLatest(t *testing.T) {
 	}
 }
 
+func TestCheckOnlyRequestsLatestRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead || r.URL.Path != "/"+testutil.ReleaseRepo+"/releases/latest" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/"+testutil.ReleaseRepo+"/releases/tag/v1.2.3", http.StatusFound)
+	}))
+	defer server.Close()
+	u := New()
+	u.Web, u.API, u.Repo = server.URL, server.URL, testutil.ReleaseRepo
+	if r, err := u.Latest(t.Context()); err != nil || r.Name != "1.2.3" {
+		t.Fatal(r, err)
+	}
+}
+
 func TestLatestFallsBackToAPI(t *testing.T) {
-	var pages, api int
+	var pages, api atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/"+testutil.ReleaseRepo+"/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
-		pages++
+		pages.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
 	})
 	mux.HandleFunc("/repos/"+testutil.ReleaseRepo+"/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
-		api++
+		api.Add(1)
 		fmt.Fprint(w, `{"tag_name":"v2.0.1","name":"ignored"}`)
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	u := New()
 	u.Web, u.API, u.Repo = server.URL, server.URL, testutil.ReleaseRepo
-	if r, err := u.Latest(t.Context()); err != nil || r.Name != "2.0.1" || pages != 1 || api != 1 {
-		t.Fatal(r, err, pages, api)
+	if r, err := u.Latest(t.Context()); err != nil || r.Name != "2.0.1" || pages.Load() != 1 || api.Load() != 1 {
+		t.Fatal(r, err, pages.Load(), api.Load())
 	}
 	// Without either source the first failure is reported.
 	server.Close()
@@ -258,13 +276,17 @@ func TestInstallRefusals(t *testing.T) {
 		{name: "tampered archive", assets: with(func(a map[string][]byte) { a[archive] = append([]byte{}, a[archive]...); a[archive][40] ^= 1 }), want: Corrupt, message: "SHA-256"},
 		{name: "malformed checksum", assets: with(func(a map[string][]byte) {
 			a["v1.4.0/checksums.txt"] = []byte("zz  whatscli_1.4.0_linux_amd64.tar.gz\n" + strings.Repeat("0", 200) + "  whatscli_1.4.0_linux_amd64.tar.gz\n")
-		}), want: Missing},
+		}), want: Corrupt},
+		{name: "duplicate checksum", assets: with(func(a map[string][]byte) {
+			a["v1.4.0/checksums.txt"] = bytes.Repeat(a["v1.4.0/checksums.txt"], 2)
+		}), want: Corrupt},
 		{name: "not an archive", assets: with(func(a map[string][]byte) {
 			a[archive] = []byte("<html>")
 			a["v1.4.0/checksums.txt"] = testutil.Checksums(map[string][]byte{filepath.Base(archive): a[archive]})
 		}), want: Corrupt},
 		{name: "archive without the executable", assets: repack(tar.Header{Name: "README.md", Typeflag: tar.TypeReg}), want: Corrupt},
 		{name: "executable in a subdirectory", assets: repack(tar.Header{Name: "bin/whatscli", Typeflag: tar.TypeReg}), want: Corrupt},
+		{name: "parent directory", assets: repack(tar.Header{Name: "dir/../whatscli", Typeflag: tar.TypeReg}), want: Corrupt},
 		{name: "symbolic link", assets: repack(tar.Header{Name: "whatscli", Typeflag: tar.TypeSymlink, Linkname: "/bin/sh"}), want: Corrupt},
 		{name: "reports another version", assets: good, probe: "1.3.0", want: Corrupt, message: "comprobación de arranque"},
 	} {
@@ -381,13 +403,66 @@ func TestInstallNeedsAWritableDirectory(t *testing.T) {
 	f.unchanged(t)
 }
 
+func TestConcurrentUpdate(t *testing.T) {
+	f := newFixture(t, "", published(t, "1.4.0", "linux"))
+	lock, err := lockExecutable(f.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := f.install(t, "1.4.0"); !errors.Is(err, errUpdating) {
+		t.Fatalf("concurrent update: %v", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.unchanged(t)
+	if err := f.install(t, "1.4.0"); err != nil {
+		t.Fatal("update lock not released", err)
+	}
+}
+
+func TestRefuseChangedExecutable(t *testing.T) {
+	for _, installedChanged := range []bool{false, true} {
+		f := newFixture(t, "", published(t, "1.4.0", "linux"))
+		var changed string
+		f.Probe = func(_ context.Context, path string) (string, error) {
+			if installedChanged {
+				path = f.target
+			}
+			changed = path
+			if err := os.Rename(path, path+".moved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("another program"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			return "1.4.0", nil
+		}
+		want, code := installed, Corrupt
+		if installedChanged {
+			want, code = "another program", Busy
+		}
+		if err := f.install(t, "1.4.0"); kind(err) != code {
+			t.Fatalf("changed file: %v", err)
+		}
+		if data, err := os.ReadFile(f.target); string(data) != want || err != nil {
+			t.Fatalf("unexpected replacement: %q, %v", data, err)
+		}
+		if data, err := os.ReadFile(changed); string(data) != "another program" || err != nil {
+			t.Fatalf("cleanup touched another program's file: %q, %v", data, err)
+		}
+	}
+}
+
 func TestTidy(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, executableName())
 	old := time.Now().Add(-2 * time.Hour)
 	for name, stale := range map[string]bool{
 		executableName(): true, stagePrefix + "1": true, stagePrefix + "2.exe": true, stagePrefix + "3": false,
-		"notes.old": true, "whatscli-other": true,
+		"notes.old": true, "whatscli-other": true, stagePrefix + "notes": true,
+		executableName() + ".old": true, executableName() + ".backup.old": true,
 	} {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, nil, 0600); err != nil {
@@ -400,7 +475,7 @@ func TestTidy(t *testing.T) {
 		}
 	}
 	// The file that Windows could not delete while it was running.
-	parked := []string{executableName() + ".old", executableName() + ".1765878000.old"}
+	parked := []string{executableName() + stagePrefix + "1765878000.old"}
 	for _, name := range append(parked, executableName()+".old.txt") {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
 			t.Fatal(err)
@@ -411,13 +486,14 @@ func TestTidy(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Chtimes(filepath.Join(dir, stagePrefix+"dir"), old, old)
-	Tidy(target)
+	tidy(target, true)
 	var left []string
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
 		left = append(left, entry.Name())
 	}
 	want := []string{stagePrefix + "3", stagePrefix + "dir", "notes.old", executableName(), executableName() + ".old.txt", "whatscli-other"}
+	want = append(want, executableName()+".old", executableName()+".backup.old", stagePrefix+"notes")
 	if runtime.GOOS != "windows" {
 		// Elsewhere a rename frees the old file, and these names are not ours.
 		want = append(want, parked...)
@@ -426,7 +502,7 @@ func TestTidy(t *testing.T) {
 	if !slices.Equal(left, want) {
 		t.Fatal(left)
 	}
-	Tidy(filepath.Join(dir, "missing", "whatscli"))
+	tidy(filepath.Join(dir, "missing", "whatscli"), true)
 }
 
 // An installed copy of this test binary replaces itself while it runs,
@@ -445,7 +521,7 @@ func TestReplacesTheRunningExecutable(t *testing.T) {
 	if err = os.WriteFile(target, binary, 0700); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.Stat(target)
+	before, err := binaryInfo(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +552,7 @@ func TestReplacesTheRunningExecutable(t *testing.T) {
 	// scanner may hold it for a moment after the process has exited.
 	var entries []os.DirEntry
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		Tidy(target)
+		tidy(target, true)
 		if entries, err = os.ReadDir(dir); err != nil || len(entries) == 1 || time.Now().After(deadline) {
 			break
 		}

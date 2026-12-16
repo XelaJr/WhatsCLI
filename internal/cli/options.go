@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,15 +14,16 @@ import (
 )
 
 var (
-	errUsage     = errors.New("comando u opciones no válidos, consulta whatscli --help")
-	errTTY       = errors.New("abre una terminal interactiva o usa un comando con --json")
-	errConfirm   = errors.New("falta --confirm para confirmar esta operación")
-	errKey       = errors.New("indica --key con una clave única para este envío")
-	errStdin     = errors.New("pasa el mensaje por la entrada estándar con --stdin (máximo 16384 bytes)")
-	errTUI       = errors.New("no se pudo abrir la interfaz, comprueba la terminal y la variable TERM")
-	errMCP       = errors.New("se interrumpió el transporte MCP")
-	errShareSend = errors.New("la sesión compartida es de solo lectura, el propietario debe habilitar --share-send")
-	errRelease   = errors.New("versión no válida, escribe un número como 0.2.1")
+	errUsage      = errors.New("comando u opciones no válidos, consulta whatscli --help")
+	errTTY        = errors.New("abre una terminal interactiva o usa un comando con --json")
+	errConfirm    = errors.New("falta --confirm para confirmar esta operación")
+	errKey        = errors.New("indica --key con una clave única para este envío")
+	errStdin      = errors.New("pasa el mensaje por la entrada estándar con --stdin (máximo 16384 bytes)")
+	errTUI        = errors.New("no se pudo abrir la interfaz, comprueba la terminal y la variable TERM")
+	errMCP        = errors.New("se interrumpió el transporte MCP")
+	errShareSend  = errors.New("la sesión compartida es de solo lectura, el propietario debe habilitar --share-send")
+	errRelease    = errors.New("versión no válida, usa por ejemplo whatscli update --version v0.2.3")
+	errUpdateBusy = errors.New("el perfil está en uso. Cierra las demás sesiones de WhatsCLI y vuelve a intentar la actualización")
 )
 
 type options struct {
@@ -32,7 +34,7 @@ type options struct {
 	passwordFD                                  int
 	demo, offline, share, shareSend             bool
 	json, help, confirm, stdin, sync            bool
-	check, timeoutSet                           bool
+	check, timeoutSet, updateHelp               bool
 	chat, to, query, filter, cursor, reply, key string
 	release                                     string
 	limit                                       int
@@ -63,8 +65,10 @@ func parse(args []string) (o options, err error) {
 	f := pflag.NewFlagSet("whatscli", pflag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.BoolVarP(&o.help, "help", "h", false, "")
-	var version, install bool
-	f.BoolVarP(&version, "version", "v", false, "")
+	var install bool
+	var version string
+	f.StringVarP(&version, "version", "v", "", "")
+	f.Lookup("version").NoOptDefVal = "true"
 	f.BoolVar(&install, "update", false, "")
 	f.BoolVar(&o.check, "check", false, "")
 	f.StringVar(&o.dir, "data-dir", "", "")
@@ -107,14 +111,29 @@ func parse(args []string) (o options, err error) {
 		o.cmd = "update"
 	}
 	if o.help || o.cmd == "help" {
+		o.updateHelp = install || o.cmd == "update" || o.cmd == "help" && f.Arg(1) == "update"
 		o.cmd = "help"
 		return o, nil
 	}
-	if version {
-		o.cmd = "version"
-	} else if install && o.cmd != "update" {
+	if install && o.cmd != "update" {
 		// whatscli --update [VERSION] reads like the command.
 		o.cmd, o.args = "update", f.Args()
+	}
+	if f.Changed("version") {
+		// With update, --version=X supplies the release directly and
+		// --version X leaves X as a positional argument. Keep the global
+		// --version and -v shortcuts when no release was specified.
+		if o.cmd == "update" && version != "true" {
+			o.args = append(o.args, version)
+		} else if o.cmd != "update" || len(o.args) == 0 {
+			show, e := strconv.ParseBool(version)
+			if e != nil {
+				return o, errUsage
+			}
+			if show {
+				o.cmd = "version"
+			}
+		}
 	}
 	o.timeoutSet = f.Changed("timeout")
 	allowed, ok := validFlags[o.cmd]
@@ -190,6 +209,33 @@ func parse(args []string) (o options, err error) {
 	return o, nil
 }
 
+func (o options) helpText() string {
+	if o.updateHelp {
+		return updateUsage
+	}
+	return usage
+}
+
+const updateUsage = `WhatsCLI  ·  Actualizar el programa
+
+  whatscli --update                 Instalar la última versión estable
+  whatscli update                   Equivale a whatscli --update
+  whatscli update --check           Consultar la última versión sin instalarla
+  whatscli update --version v0.2.3  Elegir una versión concreta
+  whatscli --version                Mostrar la versión instalada
+
+Puedes usar --check con la interfaz abierta. Para instalar, cierra las demás
+sesiones de WhatsCLI. Se comprueban la suma SHA-256 y el arranque del nuevo
+ejecutable antes de sustituir el anterior. No se necesita la clave del perfil.
+
+Solo se instala una versión anterior o preliminar si la eliges expresamente.
+Una versión anterior podría no abrir tu perfil.
+
+  --json                            Emitir un único resultado sin progreso
+  --timeout 2m                      Limitar el tiempo de la operación
+  --data-dir RUTA                   Seleccionar el perfil que se debe comprobar
+`
+
 const usage = `WhatsCLI  ·  WhatsApp en la terminal
 
   whatscli                         Abrir la interfaz o vincular por QR
@@ -239,9 +285,9 @@ Perfil
   forget --confirm                 Borrar solo datos locales, sin desvincular
 
 Programa
-  update                           Instalar la última versión publicada
+  update o --update                Instalar la última versión estable
   update --check                   Consultar si hay una versión nueva, sin instalarla
-  update VERSIÓN                   Instalar una versión concreta, como 0.2.1
+  update --version VERSIÓN         Instalar una versión concreta, como v0.2.3
   version                          Mostrar la versión instalada
   license                          Consultar la GPLv3 y los avisos de terceros
 
