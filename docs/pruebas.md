@@ -49,6 +49,19 @@ go test ./internal/tui -run '^$' -fuzz '^FuzzDecodePreview$' -fuzztime=30s
 go test -race -shuffle=on -count=3 ./...
 ```
 
+### Actualización
+
+Las pruebas de `whatscli update` no contactan con GitHub. Un servidor local publica versiones ficticias con sus sumas. Una copia del binario de pruebas se sustituye a sí misma mientras se ejecuta, que es el caso que más cambia entre Unix y Windows. También se prueban descargas cortadas, detenidas o alteradas, paquetes sin ejecutable, ejecutables que no arrancan y carpetas sin permiso de escritura. En todos esos casos el ejecutable instalado debe quedar intacto y sin archivos temporales a su lado.
+
+Para probarlo con una versión publicada, compila una copia con un número antiguo en una carpeta temporal y actualízala. Tu instalación no cambia.
+
+```sh
+go build -ldflags "-X main.version=0.2.0" -o /tmp/prueba/whatscli ./cmd/whatscli
+/tmp/prueba/whatscli update --check
+/tmp/prueba/whatscli update
+/tmp/prueba/whatscli --version
+```
+
 ### Fotos, stickers y foco
 
 1. Ejecuta `whatscli --demo`, abre el chat de Clara y escribe un borrador. Al empezar se ven las etiquetas de foto y sticker.

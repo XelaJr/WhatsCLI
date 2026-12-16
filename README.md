@@ -26,9 +26,24 @@ irm https://raw.githubusercontent.com/XelaJr/WhatsCLI/main/scripts/install.ps1 |
 
 Instala el binario nativo en `%LOCALAPPDATA%\Programs\WhatsCLI\whatscli.exe` y añade la carpeta al `PATH` del usuario. Si tenías otra terminal abierta, vuelve a abrirla.
 
-- Para **actualizar**, cierra todas las instancias de WhatsCLI y vuelve a ejecutar el mismo comando. Comprueba la versión instalada con `whatscli --version`.
 - Para fijar una versión concreta, define `WHATSCLI_VERSION` con una etiqueta como `v0.2.0`. Quita esa variable para volver a instalar la última versión estable.
 - Para elegir la carpeta de destino, define `WHATSCLI_INSTALL_DIR` antes de ejecutar el instalador.
+
+### Actualizar
+
+```sh
+whatscli update
+```
+
+WhatsCLI descarga la última versión estable para tu sistema, comprueba su suma SHA-256 y arranca el ejecutable nuevo para verificarlo. Solo entonces sustituye el instalado, en la misma carpeta. Si algo falla, la versión que tenías sigue en su sitio. El perfil y el historial no cambian.
+
+No hace falta cerrar la interfaz. Una sesión abierta sigue con la versión anterior hasta que la cierres y la vuelvas a abrir.
+
+- `whatscli update --check` indica si hay una versión nueva, sin instalarla.
+- `whatscli update 0.2.1` instala una versión concreta, que puede ser anterior o preliminar.
+- WhatsCLI no busca actualizaciones por su cuenta. Solo contacta con GitHub cuando ejecutas este comando.
+- Si el ejecutable está en una carpeta del sistema, repite el comando con `sudo` o desde una terminal de administrador.
+- Si tu versión responde que el comando no es válido, todavía no incluye `update`. Cierra todas las instancias de WhatsCLI y vuelve a ejecutar el comando de instalación. Comprueba el resultado con `whatscli --version`.
 
 ## Empezar
 
@@ -163,6 +178,7 @@ whatscli chats --filter unread
 whatscli chats -q "Clara" --json
 whatscli search "billetes" --sync
 whatscli --offline
+whatscli update --check
 whatscli --help
 ```
 

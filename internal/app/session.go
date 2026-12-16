@@ -297,6 +297,21 @@ func Forget(dir string) error {
 	return p.Erase()
 }
 
+// Busy reports whether another process holds the profile. It neither reads
+// the session nor leaves anything behind.
+func Busy(dir string) bool {
+	dir, err := (Options{Dir: dir}).dataDir()
+	if err != nil {
+		return false
+	}
+	p, err := vault.Open(dir, false)
+	if err != nil {
+		return false
+	}
+	defer p.Close()
+	return errors.Is(p.Lock(), vault.ErrBusy)
+}
+
 func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		s.cancel()

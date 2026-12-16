@@ -18,6 +18,7 @@ import (
 	"github.com/XelaJr/WhatsCLI/internal/model"
 	"github.com/XelaJr/WhatsCLI/internal/service"
 	"github.com/XelaJr/WhatsCLI/internal/tui"
+	"github.com/XelaJr/WhatsCLI/internal/update"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/term"
@@ -132,6 +133,8 @@ func (o options) execute(ctx context.Context, version func() string, in io.Reade
 			return nil, err
 		}
 		return "Datos locales eliminados. Revisa los dispositivos vinculados en el móvil.", nil
+	case "update":
+		return o.update(ctx, version(), stderr, prompt())
 	case "send":
 		request, err = o.readSend(ctx, in)
 		if err != nil {
@@ -183,6 +186,7 @@ func (o options) execute(ctx context.Context, version func() string, in io.Reade
 	}
 	switch o.cmd {
 	case "ui", "login":
+		update.RemoveReplaced()
 		if o.offline || s.Remote {
 			st, err := api.Status(ctx)
 			if err != nil {

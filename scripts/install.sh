@@ -339,6 +339,10 @@ case ":${PATH}:" in
 		say ""
 		say "Prueba la demo con:  whatscli --demo"
 		say "O inicia tu cuenta:  whatscli"
+		# Las versiones fijadas con WHATSCLI_VERSION pueden no incluir el comando.
+		if "$INSTALLED_BIN" --help 2>/dev/null | grep -q 'update --check'; then
+			say "Para actualizar:     whatscli update"
+		fi
 		;;
 	*)
 		say ""

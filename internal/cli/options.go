@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/XelaJr/WhatsCLI/internal/mcpserver"
+	"github.com/XelaJr/WhatsCLI/internal/update"
 	"github.com/spf13/pflag"
 )
 
@@ -20,6 +21,7 @@ var (
 	errTUI       = errors.New("no se pudo abrir la interfaz, comprueba la terminal y la variable TERM")
 	errMCP       = errors.New("se interrumpió el transporte MCP")
 	errShareSend = errors.New("la sesión compartida es de solo lectura, el propietario debe habilitar --share-send")
+	errRelease   = errors.New("versión no válida, escribe un número como 0.2.1")
 )
 
 type options struct {
@@ -30,7 +32,9 @@ type options struct {
 	passwordFD                                  int
 	demo, offline, share, shareSend             bool
 	json, help, confirm, stdin, sync            bool
+	check, timeoutSet                           bool
 	chat, to, query, filter, cursor, reply, key string
+	release                                     string
 	limit                                       int
 	timeout                                     time.Duration
 	policy                                      mcpserver.Policy
@@ -49,6 +53,7 @@ var validFlags = map[string][]string{
 	"mcp":      {"demo", "allow-chat", "all-chats", "allow-send", "offline"},
 	"logout":   {"confirm", "json", "timeout"},
 	"forget":   {"confirm", "json"},
+	"update":   {"check", "json", "timeout"},
 	"version":  {"json"},
 	"license":  {"json"},
 	"help":     {"json"},
@@ -58,8 +63,10 @@ func parse(args []string) (o options, err error) {
 	f := pflag.NewFlagSet("whatscli", pflag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.BoolVarP(&o.help, "help", "h", false, "")
-	var version bool
+	var version, install bool
 	f.BoolVarP(&version, "version", "v", false, "")
+	f.BoolVar(&install, "update", false, "")
+	f.BoolVar(&o.check, "check", false, "")
 	f.StringVar(&o.dir, "data-dir", "", "")
 	f.BoolVar(&o.password, "passphrase", false, "")
 	f.IntVar(&o.passwordFD, "passphrase-fd", -1, "")
@@ -96,20 +103,27 @@ func parse(args []string) (o options, err error) {
 		o.demo = true
 		o.cmd = "ui"
 	}
+	if o.cmd == "upgrade" {
+		o.cmd = "update"
+	}
 	if o.help || o.cmd == "help" {
 		o.cmd = "help"
 		return o, nil
 	}
 	if version {
 		o.cmd = "version"
+	} else if install && o.cmd != "update" {
+		// whatscli --update [VERSION] reads like the command.
+		o.cmd, o.args = "update", f.Args()
 	}
+	o.timeoutSet = f.Changed("timeout")
 	allowed, ok := validFlags[o.cmd]
 	if !ok {
 		return o, errUsage
 	}
 	f.Visit(func(flag *pflag.Flag) {
 		switch flag.Name {
-		case "data-dir", "passphrase", "passphrase-fd", "help", "version":
+		case "data-dir", "passphrase", "passphrase-fd", "help", "version", "update":
 		default:
 			if !slices.Contains(allowed, flag.Name) {
 				err = errUsage
@@ -156,6 +170,14 @@ func parse(args []string) (o options, err error) {
 	case "logout", "forget":
 		if !o.confirm {
 			return o, errConfirm
+		}
+	case "update":
+		if len(o.args) == 1 && !o.check {
+			if !update.Valid(o.args[0]) {
+				return o, errRelease
+			}
+			o.release = o.args[0]
+			o.args = nil
 		}
 	case "mcp":
 		if e := o.policy.Validate(); e != nil {
@@ -215,7 +237,12 @@ Perfil
   --passphrase-fd N                ` + passwordFDHelp + `
   logout --confirm                 Desvincular el dispositivo y borrar datos locales
   forget --confirm                 Borrar solo datos locales, sin desvincular
-  version                          Mostrar la versión
+
+Programa
+  update                           Instalar la última versión publicada
+  update --check                   Consultar si hay una versión nueva, sin instalarla
+  update VERSIÓN                   Instalar una versión concreta, como 0.2.1
+  version                          Mostrar la versión instalada
   license                          Consultar la GPLv3 y los avisos de terceros
 
 Cliente no oficial. Consulta los términos de WhatsApp antes de vincular.

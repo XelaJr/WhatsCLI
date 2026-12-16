@@ -276,3 +276,36 @@ func TestOfflineSession(t *testing.T) {
 		t.Fatal("forget left profile files")
 	}
 }
+
+func TestBusy(t *testing.T) {
+	dir, err := privatefs.TempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	profile := filepath.Join(dir, "demo")
+	if Busy(profile) {
+		t.Fatal("a missing profile is not in use")
+	}
+	host, err := Open(t.Context(), Options{Dir: dir, Demo: true, Share: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	if !Busy(profile) {
+		t.Fatal("the open session was not noticed")
+	}
+	// Asking does not disturb the owner or leave a lock behind.
+	if _, err = host.API.Status(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err = host.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if Busy(profile) || Busy(profile) {
+		t.Fatal("the profile stayed locked")
+	}
+	if _, err = os.Stat(profile); err != nil {
+		t.Fatal("asking removed the profile", err)
+	}
+}
