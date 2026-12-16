@@ -203,6 +203,8 @@ func (a *app) apply(s snapshot) bool {
 		s.status = model.Status{State: "logged_out", Detail: "Dispositivo desvinculado."}
 	}
 	if s.statusErr != nil {
+		a.cancelPaste()
+		a.drag = textDrag{}
 		a.status = model.Status{State: "error", Detail: "No se pudo consultar la sesión. Pulsa Ctrl+L para reintentar."}
 		a.qr, a.loginDone, a.loginTimeout = nil, nil, nil
 		a.revalidating = false
@@ -242,7 +244,9 @@ func (a *app) apply(s snapshot) bool {
 		return true
 	}
 	if !a.interactive() {
-		a.chatView, a.help, a.paste = chatView{}, false, nil
+		a.cancelPaste()
+		a.chatView, a.help = chatView{}, false
+		a.viewCache = viewCache{}
 		a.notice, a.expiryAt = "", nil
 		a.revalidating = false
 		return true
@@ -282,6 +286,8 @@ func (a *app) apply(s snapshot) bool {
 		a.notify(queryError(s.pageErr))
 		a.history.loading = false
 		if dropConversation(s.pageErr) {
+			a.cancelPaste()
+			a.drag = textDrag{}
 			c := &a.chats[a.group]
 			c.items = slices.DeleteFunc(c.items, func(chat model.Chat) bool { return chat.ID == a.selected.ID })
 			a.chatsRev++

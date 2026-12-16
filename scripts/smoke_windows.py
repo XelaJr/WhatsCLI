@@ -190,6 +190,9 @@ def run(directory):
         term.expect("Clara")
         term.send("\r")
         term.expect("Enviar")
+        # Select a draft before pasting. Keep the desktop clipboard untouched.
+        term.send("BorradorTemporal\x01")
+        term.expect("Copiar")
         # Exercise raw CRLF as well as two intentional line breaks.
         term.send("\x1b[200~TerminalAncla\r\nCafé ñ\r\rPegadoLinea\x1b[201~")
         term.expect("PegadoLinea")
@@ -276,4 +279,4 @@ if __name__ == "__main__":
         if len(sys.argv) > 2:
             shell_photos(c.WinDLL(str(Path(sys.argv[2]).resolve()), use_last_error=True))
         shell_photos()
-    print("OK - CMD, PowerShell, ConPTY, paste, full photos, zoom, privacy, send, hidden input and Ctrl+C")
+    print("OK - CMD, PowerShell, ConPTY, selection, paste, full photos, zoom, privacy, send, hidden input and Ctrl+C")

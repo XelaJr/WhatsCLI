@@ -30,6 +30,9 @@ func (a *app) choose(group, index int) {
 	}
 	chat := items[index]
 	if chat.ID != a.selected.ID {
+		if a.focus == composer {
+			a.clearSelection()
+		}
 		a.saveHistoryPreviews()
 		a.history = timeline{loading: true}
 		a.expiryAt = nil
@@ -132,6 +135,7 @@ func (a *app) scroll(lines int) {
 	end := max(0, len(h.rows)-a.layout.bodyRows)
 	if (lines > 0 && h.scroll == end) || (lines < 0 && h.scroll == 0) {
 		if h.page(lines > 0) {
+			h.selection = textRange{}
 			a.saveHistoryPreviews()
 			h.loading, h.toTop, h.scroll = true, lines < 0, 0
 			h.items, h.rows, h.bodies, h.previews = nil, nil, nil, nil
@@ -171,7 +175,7 @@ func (a *app) reply(direction int) {
 		}
 	}
 	if h.reply == "" {
-		a.notify("No hay ningún mensaje al que responder en esta página.")
+		a.notify("No hay mensajes que seleccionar en esta página.")
 	}
 }
 

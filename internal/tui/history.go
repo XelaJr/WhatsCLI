@@ -43,6 +43,7 @@ type timeline struct {
 	width, scroll  int // lines above the end of the page
 	loading, toTop bool
 	reply          string
+	selection      textRange
 	anchorID       string
 	anchorOffset   int32
 	anchorPreview  int32
@@ -74,6 +75,7 @@ func (h *timeline) saveAnchor() {
 
 func (h *timeline) invalidate() {
 	h.saveAnchor()
+	h.selection = textRange{}
 	h.rows, h.bodies, h.clocks, h.authors, h.authorCells = nil, nil, nil, nil, nil
 	h.width, h.authorWidth, h.expires = 0, 0, 0
 	h.rev++
@@ -201,13 +203,13 @@ func formatBody(m model.Message) string {
 	}
 	body := plain(m.Text, true)
 	if m.ReplyTo != "" && m.Edited {
-		return "↳ " + body + "  (editado)"
+		return replyPrefix + body + editedSuffix
 	}
 	if m.ReplyTo != "" {
-		return "↳ " + body
+		return replyPrefix + body
 	}
 	if m.Edited {
-		return body + "  (editado)"
+		return body + editedSuffix
 	}
 	return body
 }
@@ -635,7 +637,8 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 		}
 	}
 	h.prepare(bodyWidth, l.bodyRows, now)
-	if a.focus == selectReply {
+	showReply := a.focus == selectReply && !h.selection.active() && a.drag.kind != dragHistory
+	if showReply {
 		h.revealReply(l.bodyRows)
 	}
 	if len(h.rows) == 0 {
@@ -677,7 +680,7 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 		if m.Kind == "deleted" {
 			style = p.mutedItalic
 		}
-		if a.focus == selectReply && m.ID == h.reply {
+		if showReply && m.ID == h.reply {
 			style = p.active
 			p.fill(bodyX, y, bodyWidth, ' ', style)
 			p.putRune(x-1, y, '▌', p.accent)
@@ -717,7 +720,16 @@ func (a *app) drawHistory(now time.Time, todayStart, todayEnd, yestStart int64) 
 			}
 			p.put(bodyX-2-h.authorCells[r.item], y, nameWidth, h.authors[r.item], nameStyle)
 		}
-		right := p.put(bodyX, y, bodyWidth, h.content(r), style)
+		content := h.content(r)
+		right := bodyX
+		if h.selection.active() {
+			lo, hi := h.selectedBounds(int(r.item))
+			body := h.bodies[r.item]
+			gap := int(r.end) < len(body) && body[r.end] == '\n'
+			right = p.putLine(bodyX, y, bodyWidth, line{content, int(r.start)}, style, lo, hi, gap)
+		} else {
+			right = p.put(bodyX, y, bodyWidth, content, style)
+		}
 		if previewHeight > 0 && m.MediaMissing && int(r.end) == len(h.bodies[r.item]) {
 			note, noteW := a.missingMediaNote(m, now)
 			if left := bodyX + bodyWidth - right; left >= noteW {
