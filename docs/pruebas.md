@@ -45,9 +45,24 @@ Para ampliar la comprobación, ejecuta las pruebas con datos generados y repite 
 ```sh
 go test ./internal/store -run '^$' -fuzz '^FuzzSearch$' -fuzztime=30s
 go test ./internal/tui -run '^$' -fuzz '^FuzzEditor$' -fuzztime=30s
+go test ./internal/tui -run '^$' -fuzz '^FuzzSelection$' -fuzztime=30s
 go test ./internal/tui -run '^$' -fuzz '^FuzzDecodePreview$' -fuzztime=30s
 go test -race -shuffle=on -count=3 ./...
 ```
+
+### Copiar y pegar
+
+Las pruebas habituales usan un portapapeles simulado. La pseudoterminal de `make check` comprueba las secuencias reales de Ctrl+V, Ctrl+A, Ctrl+C, Mayús+flechas y arrastre del ratón, responde a OSC 52 y comprueba que una respuesta tardía se descarta al ocultar el chat.
+
+Para probar el portapapeles del sistema, usa **solo un escritorio desechable**. La prueba opcional sobrescribe su contenido. Por ejemplo, en Linux con Xvfb y sin reenvío de escritorio puedes aislarla en un servidor X temporal.
+
+```sh
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u WSL_DISTRO_NAME \
+  xvfb-run -a env WHATSCLI_TEST_DISPOSABLE_CLIPBOARD=1 \
+  go test -count=1 -race ./internal/clipboard -run '^Test(DesktopClipboardRoundTrip|X11ClipboardInterop)$'
+```
+
+Para revisar el flujo a mano, ejecuta `whatscli --demo` y abre un chat. Pega dos líneas con acentos y un emoji. Selecciona la última palabra con Mayús+flechas, cópiala y pégala al principio del borrador. Comprueba que solo se envía al pulsar Intro. Arrastra en ambos sentidos por varios mensajes y copia el texto en un editor. Debe conservar los saltos escritos y omitir las horas, los remitentes y los cortes por el ancho de la pantalla.
 
 ### Actualización
 
