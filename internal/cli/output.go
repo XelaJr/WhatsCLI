@@ -123,40 +123,23 @@ func safe(value string) string {
 		if b < ' ' || b == 0x7f {
 			break
 		}
+		// Unlike JSON output, this text may not be valid UTF-8. Never skip
+		// the bytes after a lead byte: each one is checked on its own turn,
+		// so a control byte cannot hide behind a truncated sequence.
 		if b == 0xc2 {
-			if i+1 < n {
-				if value[i+1] >= 0x80 && value[i+1] <= 0x9f {
-					break
-				}
-				i += 2
-				continue
+			if i+1 < n && value[i+1] >= 0x80 && value[i+1] <= 0x9f {
+				break
 			}
-			i++
-			continue
-		}
-		if b == 0xd8 {
-			if i+1 < n {
-				if value[i+1] == 0x9c {
-					break
-				}
-				i += 2
-				continue
+		} else if b == 0xd8 {
+			if i+1 < n && value[i+1] == 0x9c {
+				break
 			}
-			i++
-			continue
-		}
-		if b == 0xe2 {
-			if i+2 < n {
-				b1, b2 := value[i+1], value[i+2]
-				if (b1 == 0x80 && (b2 == 0x8e || b2 == 0x8f || (b2 >= 0xa8 && b2 <= 0xae))) ||
-					(b1 == 0x81 && b2 >= 0xa6 && b2 <= 0xa9) {
-					break
-				}
-				i += 3
-				continue
+		} else if b == 0xe2 && i+2 < n {
+			b1, b2 := value[i+1], value[i+2]
+			if (b1 == 0x80 && (b2 == 0x8e || b2 == 0x8f || (b2 >= 0xa8 && b2 <= 0xae))) ||
+				(b1 == 0x81 && b2 >= 0xa6 && b2 <= 0xa9) {
+				break
 			}
-			i++
-			continue
 		}
 		i++
 	}
