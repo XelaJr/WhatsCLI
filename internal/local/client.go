@@ -126,6 +126,12 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) dial(ctx context.Context) (net.Conn, error) {
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	conn, err := dialEndpoint(ctx, c.endpoint)
@@ -194,21 +200,7 @@ func (c *Client) ensureHello(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(resp.Generation) != 32 {
-		return ErrSocket
-	}
-	if resp.Demo != expectDemo {
-		return model.ErrForbidden
-	}
-	c.mu.Lock()
-	if c.pendingHello {
-		c.generation = resp.Generation
-		c.Writable = resp.Write
-		c.Demo = resp.Demo
-		c.pendingHello = false
-	}
-	c.mu.Unlock()
-	return nil
+	return c.finishOneShot(resp, expectDemo)
 }
 
 func (c *Client) roundTrip(ctx context.Context, pc *pooledConn, r request) (response, error) {
@@ -242,13 +234,17 @@ func (c *Client) finishOneShot(out response, expectDemo bool) error {
 		return model.ErrForbidden
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.pendingHello && c.generation != out.Generation {
+		// Concurrent first calls must agree on the same host.
+		return ErrClosed
+	}
 	if c.pendingHello {
 		c.generation = out.Generation
 		c.Writable = out.Write
 		c.Demo = out.Demo
 		c.pendingHello = false
 	}
-	c.mu.Unlock()
 	return nil
 }
 
@@ -285,57 +281,56 @@ func (c *Client) call(ctx context.Context, r request) (response, error) {
 	}
 
 	reusable := r.Method != "send"
-	var out response
-	var err error
-
+	var pc *pooledConn
 	if reusable {
-		if pc := c.getPooled(); pc != nil {
-			out, err = c.roundTrip(ctx, pc, r)
-			if err == nil {
-				if out.Code == "closed" {
-					pc.close()
-					return response{}, ErrClosed
-				}
-				if oneShot && out.Code != "forbidden" {
-					if ferr := c.finishOneShot(out, expectDemo); ferr != nil {
-						pc.close()
-						return response{}, ferr
-					}
-				}
-				c.putPooled(pc)
-				if out.Code != "" {
-					return response{}, model.FromCode(out.Code)
-				}
-				return out, nil
-			}
+		pc = c.getPooled()
+	}
+	var out response
+	if pc != nil {
+		var err error
+		out, err = c.roundTrip(ctx, pc, r)
+		if err != nil {
 			pc.close()
 			if ctx.Err() != nil {
 				return response{}, ctx.Err()
 			}
-			// Stale pooled connection (e.g. idle timeout or server restart);
-			// fall through once to establish a fresh connection.
+			// Retry a stale pooled connection once. Sends always use
+			// their own connection and never enter this path.
+			pc = nil
 		}
 	}
-
-	conn, err := c.dial(ctx)
-	if err != nil {
-		return response{}, err
-	}
-	pc := newPooledConn(conn)
-	out, err = c.roundTrip(ctx, pc, r)
-	if err != nil {
-		pc.close()
-		if r.Method == "send" {
-			return response{}, model.ErrUnknown
+	if pc == nil {
+		conn, err := c.dial(ctx)
+		if err != nil {
+			return response{}, err
 		}
-		if ctx.Err() != nil {
-			return response{}, ctx.Err()
+		pc = newPooledConn(conn)
+		out, err = c.roundTrip(ctx, pc, r)
+		if err != nil {
+			pc.close()
+			if r.Method == "send" {
+				return response{}, model.ErrUnknown
+			}
+			if ctx.Err() != nil {
+				return response{}, ctx.Err()
+			}
+			return response{}, ErrClosed
 		}
-		return response{}, ErrClosed
 	}
 	if out.Code == "closed" {
 		pc.close()
 		return response{}, ErrClosed
+	}
+	if oneShot && out.Code == "invalid_input" && out.Generation == "" {
+		// Older hosts reject the combined hello before dispatch and
+		// disconnect. Retry this read once with a separate handshake.
+		// Current hosts include a generation even for invalid queries.
+		pc.close()
+		if err := c.ensureHello(ctx); err != nil {
+			return response{}, err
+		}
+		r.Hello, r.Demo = false, nil
+		return c.call(ctx, r)
 	}
 	if oneShot && out.Code != "forbidden" {
 		if ferr := c.finishOneShot(out, expectDemo); ferr != nil {

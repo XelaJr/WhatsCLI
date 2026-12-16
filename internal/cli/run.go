@@ -19,6 +19,7 @@ import (
 	"github.com/XelaJr/WhatsCLI/internal/service"
 	"github.com/XelaJr/WhatsCLI/internal/tui"
 	"github.com/XelaJr/WhatsCLI/internal/vault"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/term"
 )
 
@@ -39,7 +40,10 @@ func RunMain(args []string, version func() string) int {
 	}
 	switch o.cmd {
 	case "status", "chats", "messages", "search", "send", "version", "help", "license":
-		debug.SetGCPercent(-1)
+		// A sync or confirmed send may import an entire history.
+		if !o.sync && !o.confirm {
+			debug.SetGCPercent(-1)
+		}
 	}
 	switch o.cmd {
 	case "help":
@@ -244,7 +248,7 @@ func (o options) execute(ctx context.Context, version func() string, in io.Reade
 		if err != nil {
 			return nil, err
 		}
-		if err = server.Run(ctx, mcpserver.NewFastStdioTransport()); err != nil {
+		if err = server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}

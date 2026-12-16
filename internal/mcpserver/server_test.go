@@ -165,7 +165,7 @@ func TestScopedCursor(t *testing.T) {
 	}
 }
 
-func TestFastStdioTransport(t *testing.T) {
+func TestStdioTransport(t *testing.T) {
 	api := &mockAPI{}
 	server, err := New(api, Policy{Chats: []string{allowed}, Send: true}, "test")
 	if err != nil {
@@ -179,13 +179,13 @@ func TestFastStdioTransport(t *testing.T) {
 		_ = cr.Close()
 		_ = sw.Close()
 	})
-	ss, err := server.Connect(t.Context(), newFastIOTransport(sr, sw), nil)
+	ss, err := server.Connect(t.Context(), &mcp.IOTransport{Reader: sr, Writer: sw}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ss.Close() })
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "fast-stdio-test", Version: "0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-test", Version: "0"}, nil)
 	cs, err := client.Connect(t.Context(), &mcp.IOTransport{Reader: cr, Writer: cw}, nil)
 	if err != nil {
 		t.Fatal(err)

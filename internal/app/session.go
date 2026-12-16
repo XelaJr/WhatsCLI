@@ -6,7 +6,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -52,19 +51,6 @@ type Session struct {
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 	closeErr  error
-}
-
-type sessionDBStore interface {
-	SessionDB() *sql.DB
-}
-
-func sessionDB(st *store.Store) *sql.DB {
-	if sdb, ok := any(st).(sessionDBStore); ok {
-		if db := sdb.SessionDB(); db != nil {
-			return db
-		}
-	}
-	return st.DB()
 }
 
 var (
@@ -167,7 +153,7 @@ func (s *Session) open(ctx context.Context, o Options) error {
 	} else {
 		s.localReal = true
 		s.Display = s.store
-		db := sessionDB(s.store)
+		db := s.store.SessionDB()
 		if !o.Online && !o.AllowPair {
 			var devices int
 			err := db.QueryRowContext(ctx, "SELECT count(*) FROM whatsmeow_device").Scan(&devices)
